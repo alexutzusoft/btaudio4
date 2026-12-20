@@ -20,7 +20,7 @@ int bta_apply_patch(void);
 static const short SINE32[32]={0,1561,3061,4445,5657,6652,7391,7846,8000,7846,7391,6652,5657,4445,3061,1561,0,-1561,-3061,-4445,-5657,-6652,-7391,-7846,-8000,-7846,-7391,-6652,-5657,-4445,-3061,-1561};
 
 struct audio_req{u64 address;void*samples;u64 length;u32 mode,pad;};
-struct client{long fd;u64 deadline;u32 used,sent,total;int loopback;char input[BTA_ANNOUNCEMENT_JSON_CAP+1024];char output[20000];};
+struct client{long fd;u64 deadline;u32 used,sent,total;int loopback;char input[BTA_ANNOUNCEMENT_JSON_CAP+1024];char output[40960];};
 struct second{u32 seq,t,pkts,refused,failed,late8,late16,late50,maxgap_us,maxsend_us,maxback_ms,peak,rc_full,rc_one,rc_other,maxref_ms,silent,maxsched_us,wp_moves,nonzero_pkts,nan_samples,clipped,min_avail,max_avail,zero_avail,ring_drops;};
 enum audio_fault{AUDIO_OK,AUDIO_RING_RESET,AUDIO_RELINK,AUDIO_LINK_LOST};
 struct audio_stats{
@@ -36,12 +36,14 @@ struct audio_stats{
 struct audio_stream{
  const u8*ring;long bt;u64 address;
  int active,in_flight,volume,volume_synced,joint,preset;
- u32 readpos,test_phase,last_writepos;
+ int eq_bass,eq_mid,eq_treble,eq_balance,eq_bass_boost,eq_night_mode,eq_mono;
+ u32 readpos,test_phase,test_phase_b,test_phase_c,last_writepos;
+ int test_mode;
  u64 test_until,test_next,last_send,last_done,next_send_us,peek_at,sec_t0;
  struct bta_dsp_state dsp;
  int kern_pending,kern_neg_rate;
  u32 kern_drops,kern_ring_drops,peek_pkts;
- unsigned live_level,live_meter_peak;
+ unsigned live_level,live_meter_peak,live_meter_l,live_meter_r;
  u32 stats_seq,pub_seq,pub_sec_id;
  struct audio_stats stats,pub_stats;
  struct second cur,pub_sec;
@@ -77,7 +79,7 @@ struct app{
  /* Truthful link state (see link_state). dropped: the link was lost while
   * streaming. failed: the last attempt failed. announced: a "disconnected"
   * notice was shown. session: this connection has already been announced. */
- int dropped,failed,announced,session,meter;u32 attempts;u64 ok_at,meter_at,notify_at[3];unsigned meter_peak;
+ int dropped,failed,announced,session,meter,meter_l,meter_r;u32 attempts;u64 ok_at,meter_at,notify_at[3];unsigned meter_peak,meter_peak_l,meter_peak_r;
  struct bt_device target;struct bt_devices devices;int scanning,pin_pending;u64 scan_end,list_at;
  struct client clients[4];
  /* Buffered diagnostic log owned by the housekeeping worker. */
@@ -101,6 +103,33 @@ struct app{
  int asrc_ppm,kern_pending,kern_neg_rate;
  u32 kern_ring_drops;
  u8 bp_win_idx;
+ struct bta_eq_cfg eq;
+ struct saved_profile_data{
+  u64 address;
+  char name[96];
+  int volume;
+  int preset;
+  int joint;
+  struct bta_eq_cfg eq;
+  u64 last_used;
+  u32 reserved;
+ } profiles[BTA_PROFILE_LIMIT];
+ u32 profile_count;
+ int sec_mode;
+ char sec_pin[9];
+ u32 sec_fail_count;
+ u64 sec_lock_until;
+ int diag_opt_out;
+ int silence_min;
+ u64 silence_since_us;
+ int st_state,st_step,st_sub,st_sub_count;
+ int st_res[BTA_ST_STEP_COUNT];
+ u32 st_id;
+ u64 st_sub_at,st_fg_lost_at;
+ int st_saved_vol,st_saved_preset;
+ struct bta_eq_cfg st_saved_eq;
+ char st_label[48];
+ char st_error[64];
 };
 static void lock_state(struct app*a){if(a->mlock)a->mlock(&a->mutex);}
 static void unlock_state(struct app*a){if(a->munlock)a->munlock(&a->mutex);}
@@ -127,6 +156,14 @@ static void sync_audio_controls(struct app*a){
  __atomic_store_n(&s->volume_synced,a->volume_synced,__ATOMIC_RELAXED);
  __atomic_store_n(&s->joint,a->joint,__ATOMIC_RELAXED);
  __atomic_store_n(&s->preset,a->preset,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_bass,a->eq.bass_db,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_mid,a->eq.mid_db,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_treble,a->eq.treble_db,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_balance,a->eq.balance,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_bass_boost,(int)a->eq.bass_boost,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_night_mode,(int)a->eq.night_mode,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->eq_mono,(int)a->eq.mono,__ATOMIC_RELAXED);
+ __atomic_store_n(&s->test_mode,a->st_state==BTA_ST_RUNNING?1:0,__ATOMIC_RELAXED);
  __atomic_store_n(&s->test_until,a->test_until,__ATOMIC_RELEASE);
 }
 static void copy_audio_stats(struct app*a,const struct audio_stats*s){
@@ -325,7 +362,7 @@ static u64 compose(char*out,u64 cap,const char*pre,const char*name,const char*su
  while(*suf&&n+1<cap)out[n++]=*suf++;
  out[n]=0;return n;
 }
-static const char*target_name(struct app*a){return a->target.name[0]?a->target.name:"your headphones";}
+static const char*target_name(struct app*a){return a->target.name[0]?a->target.name:"your audio device";}
 static void say(struct app*a,const char*pre,const char*suf){char b[128];compose(b,sizeof(b),pre,target_name(a),suf);message(a,b);}
 /* On-screen notices only on real transitions; a flapping link must not spam them. */
 static int may_announce(struct app*a,int kind){u64 now=a->clock();if(a->notify_at[kind]&&now-a->notify_at[kind]<10000000)return 0;a->notify_at[kind]=now;return 1;}
@@ -359,7 +396,7 @@ static void stop_audio(struct app*a){
  if(a->phase==4&&a->bt>=0){sc3(54,a->bt,0x20046205,0);a->scanning=0;}
  long sil_rc=0;
  if(a->streaming){short silence[384];memset(silence,0,sizeof(silence));struct audio_req q={a->target.address,silence,sizeof(silence),0,0};sil_rc=sc3(54,a->bt,0x80206216,(long)&q);}
- a->streaming=0;a->phase=0;a->level=0;a->meter=0;a->meter_peak=0;a->pin_pending=0;a->test_until=0;a->volume_synced=0;a->avrcp_pending=0;a->avrcp_retries=0;a->audio.volume_synced=0;a->kern_pending=0;a->asrc_ppm=0;mute(a,0);
+ a->streaming=0;a->phase=0;a->level=0;a->meter=0;a->meter_l=0;a->meter_r=0;a->meter_peak=0;a->meter_peak_l=0;a->meter_peak_r=0;a->pin_pending=0;a->test_until=0;a->volume_synced=0;a->avrcp_pending=0;a->avrcp_retries=0;a->audio.volume_synced=0;a->kern_pending=0;a->asrc_ppm=0;mute(a,0);
  if(a->ring){a->unmap(a->ring,0x10000);a->ring=0;}closefd(a->shmfd);a->shmfd=-1;
  if(was_streaming&&wlog_begin(a,a->clock(),"audio_stop")){
   wlog_raw(a,"packets=");wlog_dec(a,(long)a->packets);wlog_raw(a," errors=");wlog_dec(a,(long)a->errors);
@@ -376,13 +413,13 @@ static void retry_after(struct app*a,const char*s,u64 delay_us){
 }
 static void retry(struct app*a,const char*s){retry_after(a,s,10000000);}
 static void retry_named(struct app*a,const char*pre,const char*suf,u64 delay_us){char m[128];compose(m,sizeof(m),pre,target_name(a),suf);retry_after(a,m,delay_us);}
-/* The PS4 audio stream was rebuilt (e.g. a game started). The headphone link is
+/* The PS4 audio stream was rebuilt (e.g. a game started). The Bluetooth link is
  * fine, so this is a quiet reconnect of the audio path, not a failure or a drop. */
 static void restart_audio(struct app*a,const char*s){
  stop_audio(a);message(a,s);a->next_try=a->clock()+2000000;
  if(wlog_begin(a,a->clock(),"restart_audio")){wlog_raw(a,"msg=");wlog_str(a,s);wlog_end(a,1);}
 }
-/* The headphones went away mid-stream. Detected only by consecutive audio-send
+/* The Bluetooth device went away mid-stream. Detected only by consecutive audio-send
  * failures (never by polling the driver while streaming: that starved the
  * controller). stop_audio restores TV sound. */
 /* Drop the Bluetooth link itself, not just the audio. The driver keeps per-link stream
@@ -415,7 +452,7 @@ static void link_lost(struct app*a){
  wlog_bt_full(a,now,"link_lost",a->target.address,1);
  stop_audio(a);a->dropped=1;a->failed=0;a->next_try=a->clock()+2000000;
  say(a,""," disconnected. TV sound is back. Reconnecting...");
- if(may_announce(a,1)){notify("Bluetooth headphones disconnected. TV sound is back on. Reconnecting...");a->announced=1;}
+ if(may_announce(a,1)){notify("Bluetooth audio disconnected. TV sound is back on. Reconnecting...");a->announced=1;}
 }
 static struct bt_device*device(struct app*a,u64 address){for(unsigned i=0;i<a->devices.count;i++)if(a->devices.items[i].address==address)return &a->devices.items[i];return 0;}
 static int ensure_bt(struct app*a){
@@ -501,17 +538,18 @@ static void load_target(struct app*a){
  if(n==sizeof(s)&&s.magic==0x3254454752415442UL&&s.device.address&&!(s.device.address>>48)){s.device.name[95]=0;a->target=s.device;a->load_target_rc=0;}
  else a->load_target_rc=-22;
 }
+static int save_active_profile(struct app*a);
 static int save_volume(struct app*a,int volume){
- if(volume<0||volume>100)return -1;unsigned value=(unsigned)volume;
+ if(volume<0||volume>BTA_VOL_MAX)return -1;unsigned value=(unsigned)volume;
  if(put("/data/bta_audio/volume.tmp",&value,sizeof(value))){if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_vol_tmp");wlog_end(a,1);}return -1;}
  long rrc=sc3(128,(long)"/data/bta_audio/volume.tmp",(long)"/data/bta_audio/volume.bin",0);
  if(rrc<0){if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_vol_ren rc=");wlog_dec(a,rrc);wlog_end(a,1);}return -1;}
- a->volume=volume;return 0;
+ a->volume=volume;if(a->target.address)save_active_profile(a);return 0;
 }
 static void load_volume(struct app*a){
- a->volume=40;unsigned value=101;long fd=sc3(5,(long)"/data/bta_audio/volume.bin",0,0);
+ a->volume=40;unsigned value=BTA_VOL_MAX+1;long fd=sc3(5,(long)"/data/bta_audio/volume.bin",0,0);
  if(fd<0){a->load_vol_rc=(int)fd;return;}long n=sc3(3,fd,(long)&value,sizeof(value));closefd(fd);
- if(n==sizeof(value)&&value<=100){a->volume=(int)value;a->load_vol_rc=0;}
+ if(n==sizeof(value)&&value<=BTA_VOL_MAX){a->volume=(int)value;a->load_vol_rc=0;}
  else a->load_vol_rc=-22;
 }
 static int save_preset(struct app*a,int preset){
@@ -519,13 +557,204 @@ static int save_preset(struct app*a,int preset){
  if(put("/data/bta_audio/preset.tmp",&value,sizeof(value))){if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_preset_tmp");wlog_end(a,1);}return -1;}
  long rrc=sc3(128,(long)"/data/bta_audio/preset.tmp",(long)"/data/bta_audio/preset.bin",0);
  if(rrc<0){if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_preset_ren rc=");wlog_dec(a,rrc);wlog_end(a,1);}return -1;}
- a->preset=preset;return 0;
+ a->preset=preset;if(a->target.address)save_active_profile(a);return 0;
 }
 static void load_preset(struct app*a){
  a->preset=BTA_PRESET_BALANCED;unsigned value=99;long fd=sc3(5,(long)"/data/bta_audio/preset.bin",0,0);
  if(fd<0){a->load_preset_rc=(int)fd;return;}long n=sc3(3,fd,(long)&value,sizeof(value));closefd(fd);
  if(n==sizeof(value)&&value<BTA_PRESET_COUNT){a->preset=(int)value;a->load_preset_rc=0;}
  else a->load_preset_rc=-22;
+}
+static void joint_path(u64 address,char out[40]);
+#define BTA_PROFILES_MAGIC 0x3146525041544245ULL
+#define BTA_SEC_MAGIC      0x3143455341544245ULL
+struct saved_profiles_file{
+ u64 magic;
+ u32 count,pad;
+ struct saved_profile_data items[BTA_PROFILE_LIMIT];
+};
+struct saved_sec_file{
+ u64 magic;
+ int mode;
+ char pin[9];
+ u8 pad[3];
+};
+static void eq_clamp(struct bta_eq_cfg*eq){
+ if(eq->bass_db<BTA_EQ_MIN_DB)eq->bass_db=BTA_EQ_MIN_DB;
+ if(eq->bass_db>BTA_EQ_MAX_DB)eq->bass_db=BTA_EQ_MAX_DB;
+ if(eq->mid_db<BTA_EQ_MIN_DB)eq->mid_db=BTA_EQ_MIN_DB;
+ if(eq->mid_db>BTA_EQ_MAX_DB)eq->mid_db=BTA_EQ_MAX_DB;
+ if(eq->treble_db<BTA_EQ_MIN_DB)eq->treble_db=BTA_EQ_MIN_DB;
+ if(eq->treble_db>BTA_EQ_MAX_DB)eq->treble_db=BTA_EQ_MAX_DB;
+ if(eq->balance<BTA_BAL_MIN)eq->balance=BTA_BAL_MIN;
+ if(eq->balance>BTA_BAL_MAX)eq->balance=BTA_BAL_MAX;
+ eq->bass_boost=eq->bass_boost?1:0;
+ eq->night_mode=eq->night_mode?1:0;
+ eq->mono=eq->mono?1:0;
+ eq->pad=0;
+}
+static int save_profiles(struct app*a){
+ struct saved_profiles_file f;memset(&f,0,sizeof(f));
+ f.magic=BTA_PROFILES_MAGIC;
+ f.count=a->profile_count>BTA_PROFILE_LIMIT?BTA_PROFILE_LIMIT:a->profile_count;
+ for(u32 i=0;i<f.count;i++)f.items[i]=a->profiles[i];
+ if(put("/data/bta_audio/profiles.tmp",&f,sizeof(f))){if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_profiles_tmp");wlog_end(a,1);}return -1;}
+ long rrc=sc3(128,(long)"/data/bta_audio/profiles.tmp",(long)"/data/bta_audio/profiles.bin",0);
+ if(rrc<0){if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_profiles_ren rc=");wlog_dec(a,rrc);wlog_end(a,1);}return -1;}
+ return 0;
+}
+static int find_profile(const struct app*a,u64 mac){
+ if(!mac)return -1;
+ for(u32 i=0;i<a->profile_count;i++)if(a->profiles[i].address==mac)return (int)i;
+ return -1;
+}
+static void load_profiles(struct app*a){
+ a->profile_count=0;memset(a->profiles,0,sizeof(a->profiles));
+ long fd=sc3(5,(long)"/data/bta_audio/profiles.bin",0,0);
+ if(fd<0)return;
+ struct saved_profiles_file f;long n=sc3(3,fd,(long)&f,sizeof(f));closefd(fd);
+ if(n!=(long)sizeof(f)||f.magic!=BTA_PROFILES_MAGIC||f.count>BTA_PROFILE_LIMIT)return;
+ for(u32 i=0;i<f.count;i++){
+  struct saved_profile_data p=f.items[i];
+  if(!p.address||(p.address>>48))continue;
+  p.name[95]=0;
+  if(p.volume<0||p.volume>BTA_VOL_MAX)p.volume=40;
+  if(p.preset<0||p.preset>=BTA_PRESET_COUNT)p.preset=BTA_PRESET_BALANCED;
+  p.joint=p.joint?1:0;
+  eq_clamp(&p.eq);
+  a->profiles[a->profile_count++]=p;
+ }
+}
+static int save_active_profile(struct app*a){
+ if(!a->target.address)return 0;
+ int idx=find_profile(a,a->target.address);
+ if(idx<0){
+  if(a->profile_count<BTA_PROFILE_LIMIT){
+   idx=(int)a->profile_count++;
+  }else{
+   idx=0;
+   for(u32 i=1;i<a->profile_count;i++){
+    if(a->profiles[i].last_used<a->profiles[idx].last_used)idx=(int)i;
+   }
+  }
+  memset(&a->profiles[idx],0,sizeof(a->profiles[idx]));
+ }
+ struct saved_profile_data*p=&a->profiles[idx];
+ p->address=a->target.address;
+ if(a->target.name[0]){memcpy(p->name,a->target.name,sizeof(p->name));p->name[95]=0;}
+ p->volume=a->volume;
+ p->preset=a->preset;
+ p->joint=a->joint?1:0;
+ p->eq=a->eq;
+ eq_clamp(&p->eq);
+ p->last_used=a->clock();
+ return save_profiles(a);
+}
+static void apply_profile_for_target(struct app*a){
+ int idx=find_profile(a,a->target.address);
+ if(idx<0){
+  memset(&a->eq,0,sizeof(a->eq));
+  char jp[40];joint_path(a->target.address,jp);
+  a->joint=!(a->target.address&&exists(jp));
+  if(a->target.address)save_active_profile(a);
+  return;
+ }
+ struct saved_profile_data*p=&a->profiles[idx];
+ a->volume=p->volume;
+ a->preset=p->preset;
+ a->joint=p->joint?1:0;
+ a->eq=p->eq;
+ eq_clamp(&a->eq);
+ if(p->name[0]&&!a->target.name[0]){memcpy(a->target.name,p->name,sizeof(a->target.name));a->target.name[95]=0;}
+ else if(a->target.name[0]){memcpy(p->name,a->target.name,sizeof(p->name));p->name[95]=0;}
+ char jp[40];joint_path(a->target.address,jp);
+ if(a->joint)sc3(10,(long)jp,0,0);
+ else put(jp,"on\n",3);
+ p->last_used=a->clock();
+ save_profiles(a);
+}
+static int forget_profile_mac(struct app*a,u64 mac){
+ int idx=find_profile(a,mac);
+ if(idx<0)return -1;
+ for(u32 i=(u32)idx;i+1<a->profile_count;i++)a->profiles[i]=a->profiles[i+1];
+ if(a->profile_count>0){a->profile_count--;memset(&a->profiles[a->profile_count],0,sizeof(a->profiles[0]));}
+ char jp[40];joint_path(mac,jp);sc3(10,(long)jp,0,0);
+ if(a->target.address==mac){
+  memset(&a->target,0,sizeof(a->target));
+  sc3(10,(long)"/data/bta_audio/device.bin",0,0);
+  memset(&a->eq,0,sizeof(a->eq));
+  a->joint=1;
+ }
+ return save_profiles(a);
+}
+static int valid_pin_str(const char*s,unsigned n){
+ if(n<4||n>8)return 0;
+ for(unsigned i=0;i<n;i++)if(s[i]<'0'||s[i]>'9')return 0;
+ return 1;
+}
+static int pin_matches(const char*expected,const char*given,unsigned given_len){
+ unsigned elen=(unsigned)length(expected);
+ if(!elen||elen>8)return 0;
+ unsigned diff=elen^given_len;
+ unsigned maxl=elen>given_len?elen:given_len;
+ for(unsigned i=0;i<maxl;i++){
+  unsigned a=i<elen?(unsigned)(u8)expected[i]:0;
+  unsigned b=i<given_len?(unsigned)(u8)given[i]:0;
+  diff|=a^b;
+ }
+ return diff==0;
+}
+static int save_security(struct app*a){
+ struct saved_sec_file f;memset(&f,0,sizeof(f));
+ f.magic=BTA_SEC_MAGIC;
+ f.mode=a->sec_mode;
+ memcpy(f.pin,a->sec_pin,sizeof(f.pin));
+ if(put("/data/bta_audio/security.tmp",&f,sizeof(f)))return -1;
+ return sc3(128,(long)"/data/bta_audio/security.tmp",(long)"/data/bta_audio/security.bin",0)<0?-1:0;
+}
+static void load_security(struct app*a){
+ a->sec_mode=BTA_SEC_OFF;memset(a->sec_pin,0,sizeof(a->sec_pin));
+ long fd=sc3(5,(long)"/data/bta_audio/security.bin",0,0);
+ if(fd<0)return;
+ struct saved_sec_file f;long n=sc3(3,fd,(long)&f,sizeof(f));closefd(fd);
+ if(n!=(long)sizeof(f)||f.magic!=BTA_SEC_MAGIC)return;
+ f.pin[8]=0;
+ if(valid_pin_str(f.pin,(unsigned)length(f.pin)))memcpy(a->sec_pin,f.pin,sizeof(a->sec_pin));
+ if(f.mode>=0&&f.mode<BTA_SEC_COUNT)a->sec_mode=f.mode;
+ if(a->sec_mode==BTA_SEC_PIN&&!a->sec_pin[0])a->sec_mode=BTA_SEC_OFF;
+}
+static int valid_silence_min(int m){return m==0||m==5||m==15||m==30||m==60;}
+static int save_silence(struct app*a,int min){
+ if(!valid_silence_min(min))return -1;
+ unsigned v=(unsigned)min;
+ if(put("/data/bta_audio/silence.tmp",&v,sizeof(v)))return -1;
+ if(sc3(128,(long)"/data/bta_audio/silence.tmp",(long)"/data/bta_audio/silence.bin",0)<0)return -1;
+ a->silence_min=min;a->silence_since_us=0;
+ return 0;
+}
+static void load_silence(struct app*a){
+ a->silence_min=0;a->silence_since_us=0;
+ unsigned v=999;long fd=sc3(5,(long)"/data/bta_audio/silence.bin",0,0);
+ if(fd<0)return;long n=sc3(3,fd,(long)&v,sizeof(v));closefd(fd);
+ if(n==sizeof(v)&&valid_silence_min((int)v))a->silence_min=(int)v;
+}
+static int silence_rem_sec(const struct app*a,u64 now){
+ if(!a->streaming||a->silence_min<=0||!a->silence_since_us||now<a->silence_since_us)return 0;
+ u64 lim=(u64)a->silence_min*60000000ULL;
+ u64 el=now-a->silence_since_us;
+ if(el>=lim)return 0;
+ return (int)((lim-el+999999ULL)/1000000ULL);
+}
+static int parse_signed_arg(const char*p,int*out,unsigned*used_out){
+ int neg=0;unsigned i=0;
+ if(p[i]=='-'){neg=1;i++;}
+ else if(p[i]=='+'){i++;}
+ unsigned d=0;int v=0;
+ while(p[i]>='0'&&p[i]<='9'&&d<4){v=v*10+(p[i]-'0');i++;d++;}
+ if(!d)return -1;
+ *out=neg?-v:v;
+ *used_out=i;
+ return 0;
 }
 static int avrcp_to_pct(int raw){if(raw<=0)return 0;if(raw>=127)return 100;return (raw*100+63)/127;}
 static int pct_to_avrcp(int pct){if(pct<=0)return 0;if(pct>=100)return 127;return (pct*127+50)/100;}
@@ -551,7 +780,8 @@ static void avrcp_query_volume(struct app*a){
  if(rc>=0&&rc<=127){
   int pct=avrcp_to_pct((int)rc);
   a->volume_synced=1;
-  if(pct!=a->volume)save_volume(a,pct);
+  if(a->volume>100){if(pct<100)avrcp_set_volume(a,a->volume);}
+  else if(pct!=a->volume)save_volume(a,pct);
   if(wlog_begin(a,a->clock(),"avrcp_init")){wlog_raw(a,"raw=");wlog_dec(a,rc);wlog_raw(a," vol=");wlog_dec(a,a->volume);wlog_end(a,0);}
  }else if(rc<0&&wlog_begin(a,a->clock(),"avrcp_init_miss")){
   wlog_raw(a,"rc=");wlog_hex(a,(u64)(u32)rc);wlog_end(a,0);
@@ -593,7 +823,7 @@ static void begin_connect(struct app*a){
  }
  if(!bt_is_audio(t)){
   if(wlog_begin(a,now,"WARN not_audio")){wlog_raw(a,"mac=");wlog_mac(a,t->address);wlog_raw(a," cod=");wlog_hex(a,t->cod);wlog_raw(a," svc=");wlog_hex(a,t->services);wlog_end(a,1);}
-  a->wanted=0;retry(a,"This device does not advertise headphone audio support.");return;
+  a->wanted=0;retry(a,"This device does not advertise Bluetooth audio support.");return;
  }
  end_scan(a);u64 address=a->target.address;a->btstate=sc3(54,a->bt,0x80086203,(long)&address);
  a->prev_btstate=a->btstate;a->btstate_at=now;
@@ -650,7 +880,7 @@ static void start_audio(struct app*a){
  a->kern_pending=0;a->kern_ring_drops=0;a->kern_neg_rate=0;a->asrc_ppm=0;a->last_pub_sec_id=0;
  a->shm_stall_at=a->stream_at+3000000;a->shm_stall_wp=writepos;a->shm_stall_warned=0;
  int was_dropped=a->dropped,told=a->announced,fresh=!a->session;
- a->attempts=0;a->failed=0;a->dropped=0;a->announced=0;a->session=1;a->ok_at=a->stream_at;a->meter=0;a->meter_peak=0;
+ a->attempts=0;a->failed=0;a->dropped=0;a->announced=0;a->session=1;a->ok_at=a->stream_at;a->meter=0;a->meter_l=0;a->meter_r=0;a->meter_peak=0;a->meter_peak_l=0;a->meter_peak_r=0;
  wlog_phase(a,a->stream_at);
  if(wlog_begin(a,a->stream_at,"audio_start")){
   unsigned peers=0,hid=0;
@@ -680,6 +910,9 @@ static void start_audio(struct app*a){
  s->readpos=bta_ring_back(writepos,pcfg->target_bytes+BTA_ASRC_HIST*BTA_FRAME_BYTES);
  s->last_writepos=writepos;
  s->volume=a->volume;s->volume_synced=a->volume_synced;s->joint=a->joint;s->preset=a->preset;s->last_preset=a->preset;
+ s->eq_bass=a->eq.bass_db;s->eq_mid=a->eq.mid_db;s->eq_treble=a->eq.treble_db;s->eq_balance=a->eq.balance;
+ s->eq_bass_boost=(int)a->eq.bass_boost;s->eq_night_mode=(int)a->eq.night_mode;s->eq_mono=(int)a->eq.mono;
+ a->silence_since_us=0;
  s->test_until=s->test_next=s->last_send=s->last_done=s->next_send_us=s->peek_at=0;s->sec_t0=a->stream_at;s->test_phase=0;
  bta_dsp_reset(&s->dsp,bta_target_gain(a->volume,a->volume_synced));
  memset(&s->stats,0,sizeof(s->stats));memset(&s->pub_stats,0,sizeof(s->pub_stats));
@@ -694,8 +927,8 @@ static void start_audio(struct app*a){
  wake_audio(a);
  unlock_state(a);
  wlog_bt_full(a,a->stream_at,"audio_start",a->target.address,1);
- if(was_dropped){if(told&&may_announce(a,2))notify("Bluetooth headphones reconnected.");}
- else if(fresh&&may_announce(a,0)){char m[200];compose(m,sizeof(m),"Bluetooth headphones connected: ",target_name(a),a->tv?". TV sound stays on.":". TV sound muted.");notify(m);}
+ if(was_dropped){if(told&&may_announce(a,2))notify("Bluetooth audio reconnected.");}
+ else if(fresh&&may_announce(a,0)){char m[200];compose(m,sizeof(m),"Bluetooth audio connected: ",target_name(a),a->tv?". TV sound stays on.":". TV sound muted.");notify(m);}
 }
 static void bluetooth_tick(struct app*a,u64 now){
  /* While audio is streaming, do NOT walk the driver cache: refresh_devices()
@@ -728,7 +961,7 @@ static void bluetooth_tick(struct app*a,u64 now){
      long prc=sc3(54,a->bt,0x80106208,(long)q);
      if(wlog_begin(a,now,prc<0?"WARN bt_pair_ack":"bt_pair_ack")){wlog_raw(a,"mac=");wlog_mac(a,a->target.address);wlog_raw(a," rc=");wlog_dec(a,prc);wlog_end(a,prc<0);}
     }
-    if(ev[i].type==3){a->pin_pending=1;a->deadline=now+60000000;message(a,"These headphones require a pairing PIN.");if(wlog_begin(a,now,"bt_pin_req")){wlog_raw(a,"mac=");wlog_mac(a,a->target.address);wlog_end(a,1);}}
+    if(ev[i].type==3){a->pin_pending=1;a->deadline=now+60000000;message(a,"This device requires a pairing PIN.");if(wlog_begin(a,now,"bt_pin_req")){wlog_raw(a,"mac=");wlog_mac(a,a->target.address);wlog_end(a,1);}}
     if(ev[i].type==11&&ev[i].subtype<=2){
      int raw=(int)(ev[i].data&0x7f),pct=avrcp_to_pct(raw),was_synced=a->volume_synced;
      a->volume_synced=1;a->avrcp_pending=0;a->avrcp_retries=0;
@@ -850,9 +1083,15 @@ static void roll_second(struct app*a,u64 now){
  if(a->cur.peak>a->health.peak)a->health.peak=a->cur.peak;
  if(a->cur.pkts>0&&a->cur.peak==0){
   a->shm_silence_sec++;
+  if(a->streaming&&now>=a->test_until){
+   if(!a->silence_since_us)a->silence_since_us=now;
+  }else{
+   a->silence_since_us=0;
+  }
   if(a->shm_silence_sec==2&&now>=a->shm_probe_at){a->shm_probe_at=now+30000000;wlog_shm_probe(a,now,"shm_silence_2s");}
  }else{
   a->shm_silence_sec=0;
+  a->silence_since_us=0;
  }
  if((a->cur.refused||a->cur.failed||a->cur.late50||a->cur.ring_drops)&&now>=a->health_warn_at){
   a->health_warn_at=now+5000000;
@@ -874,11 +1113,11 @@ static void roll_second(struct app*a,u64 now){
  }
  a->sec_start=now;
 }
-/* Joint stereo is the default. A headphone can opt out (old dual-channel format) with an
+/* Joint stereo is the default. A device can opt out (old dual-channel format) with an
  * empty file /data/bta_audio/dual-<address>.
  * Send type 3 makes the driver encode dual-channel SBC at half bitpool per channel, a
- * format headphones did not agree to at connect, so it renegotiates the stream. Type 4
- * is joint stereo at full bitpool, the format headphones normally agree to. */
+ * format devices did not agree to at connect, so it renegotiates the stream. Type 4
+ * is joint stereo at full bitpool, the format devices normally agree to. */
 static void joint_path(u64 address,char out[40]){
  const char*hex="0123456789ABCDEF",*base="/data/bta_audio/dual-";unsigned i=0;
  while(base[i]){out[i]=base[i];i++;}
@@ -905,12 +1144,18 @@ static unsigned audio_tick(struct app*a,u64 now){
  int preset=__atomic_load_n(&s->preset,__ATOMIC_RELAXED);
  u64 test_until=__atomic_load_n(&s->test_until,__ATOMIC_ACQUIRE);
  const struct bta_preset_cfg*cfg=bta_get_preset_cfg(preset);
- short pcm[384];unsigned peak=0;unsigned backlog=0;unsigned rem=0;
+ short pcm[384];unsigned peak=0,peak_l=0,peak_r=0;unsigned backlog=0;unsigned rem=0;
  int testing=(now<test_until);
  if(testing){
   /* Self-paced test tone (works even with no game audio): one 192-frame packet
-   * every 4 ms on an exact deadline. Follows perceptual volume curve. */
-  if(!s->was_testing){s->was_testing=1;s->has_pending=0;s->test_phase=0;s->test_next=now;}
+   * every 4 ms on an exact deadline. In self-test mode, synthesizes a richer
+   * chord and passes it through EQ, Bass boost, Night mode, Mono, Balance, and
+   * the soft limiter so every DSP control is clearly audible. */
+  int st_mode=__atomic_load_n(&s->test_mode,__ATOMIC_RELAXED);
+  if(!s->was_testing){
+   s->was_testing=1;s->has_pending=0;s->test_phase=0;s->test_phase_b=0;s->test_phase_c=0;s->test_next=now;
+   bta_dsp_reset(&s->dsp,bta_target_gain(vol,vsync));
+  }
   if(now<s->test_next){
    u64 due=s->test_next<test_until?s->test_next:test_until;
    return (unsigned)(due-now);
@@ -918,10 +1163,66 @@ static unsigned audio_tick(struct app*a,u64 now){
   s->test_next+=4000ULL;
   if(s->test_next<now)s->test_next=now+4000ULL;
   float g=bta_target_gain(vol,vsync);
-  for(unsigned i=0;i<192;i++){
-   short v=(short)((float)SINE32[(s->test_phase>>8)&31]*2.0f*g);
-   s->test_phase+=75;pcm[2*i]=v;pcm[2*i+1]=v;
-   unsigned m=(unsigned)(v<0?-v:v);if(m>peak)peak=m;
+  if(st_mode){
+   struct bta_eq_cfg eq={
+    __atomic_load_n(&s->eq_bass,__ATOMIC_RELAXED),
+    __atomic_load_n(&s->eq_mid,__ATOMIC_RELAXED),
+    __atomic_load_n(&s->eq_treble,__ATOMIC_RELAXED),
+    __atomic_load_n(&s->eq_balance,__ATOMIC_RELAXED),
+    (unsigned char)(__atomic_load_n(&s->eq_bass_boost,__ATOMIC_RELAXED)?1:0),
+    (unsigned char)(__atomic_load_n(&s->eq_night_mode,__ATOMIC_RELAXED)?1:0),
+    (unsigned char)(__atomic_load_n(&s->eq_mono,__ATOMIC_RELAXED)?1:0),
+    0
+   };
+   bta_eq_update(&s->dsp,&eq);
+   int bal=eq.balance;if(bal<-100)bal=-100;if(bal>100)bal=100;
+   float bal_l=bal>0?(float)(100-bal)*0.01f:1.0f;
+   float bal_r=bal<0?(float)(100+bal)*0.01f:1.0f;
+   for(unsigned i=0;i<192;i++){
+    /* Warm, comfortable A-fifth pad (~111 Hz + ~223 Hz + ~328 Hz), ~-16.5 dBFS peak */
+    float s1=(float)SINE32[(s->test_phase>>8)&31]*(0.28f/32767.0f);
+    float s2=(float)SINE32[(s->test_phase_b>>8)&31]*(0.22f/32767.0f);
+    float s3=(float)SINE32[(s->test_phase_c>>8)&31]*(0.12f/32767.0f);
+    s->test_phase+=19;s->test_phase_b+=38;s->test_phase_c+=56;
+    float fl=s1+s2+s3,fr=fl;
+    if(eq.mono){float m=0.5f*(fl+fr);fl=m;fr=m;}
+    if(s->dsp.eq_low.active)bta_bq_process_stereo(&s->dsp.eq_low,&fl,&fr);
+    if(s->dsp.eq_mid.active)bta_bq_process_stereo(&s->dsp.eq_mid,&fl,&fr);
+    if(s->dsp.eq_high.active)bta_bq_process_stereo(&s->dsp.eq_high,&fl,&fr);
+    if(eq.night_mode)bta_dsp_night_mode(&s->dsp,&fl,&fr);
+    if(bal!=0){fl*=bal_l;fr*=bal_r;}
+    fl*=g;fr*=g;
+    if(g>1.00001f||eq.bass_boost||eq.bass_db>0||eq.mid_db>0||eq.treble_db>0||eq.night_mode||s->dsp.lim_env>BTA_LIM_CEIL){
+     bta_dsp_limit_stereo(&s->dsp,&fl,&fr);
+    }
+    float sl=fl*32767.0f,sr=fr*32767.0f;
+    int il=(int)(sl>=0.0f?(sl+0.5f):(sl-0.5f));
+    int ir=(int)(sr>=0.0f?(sr+0.5f):(sr-0.5f));
+    if(il>32767)il=32767;else if(il<-32767)il=-32767;
+    if(ir>32767)ir=32767;else if(ir<-32767)ir=-32767;
+    pcm[2*i]=(short)il;pcm[2*i+1]=(short)ir;
+    unsigned ml=(unsigned)(il<0?-il:il),mr=(unsigned)(ir<0?-ir:ir);
+    if(ml>peak_l)peak_l=ml;if(mr>peak_r)peak_r=mr;
+   }
+   peak=peak_l>peak_r?peak_l:peak_r;
+  }else{
+   for(unsigned i=0;i<192;i++){
+    short v;
+    if(g>1.00001f||s->dsp.lim_env>BTA_LIM_CEIL){
+     float f=(float)SINE32[(s->test_phase>>8)&31]*(2.0f/32767.0f)*g;
+     float fl=f,fr=f;
+     bta_dsp_limit_stereo(&s->dsp,&fl,&fr);
+     float sv=fl*32767.0f;
+     int iv=(int)(sv>=0.0f?(sv+0.5f):(sv-0.5f));
+     if(iv>32767)iv=32767;else if(iv<-32767)iv=-32767;
+     v=(short)iv;
+    }else{
+     v=(short)((float)SINE32[(s->test_phase>>8)&31]*2.0f*g);
+    }
+    s->test_phase+=75;pcm[2*i]=v;pcm[2*i+1]=v;
+    unsigned m=(unsigned)(v<0?-v:v);if(m>peak)peak=m;
+   }
+   peak_l=peak_r=peak;
   }
   s->next_send_us=s->test_next;
  }else{
@@ -1000,8 +1301,18 @@ static unsigned audio_tick(struct app*a,u64 now){
    if(!s->cur.min_avail||available<s->cur.min_avail)s->cur.min_avail=available;
    if(available>s->cur.max_avail)s->cur.max_avail=available;
    unsigned nans=0,clips=0;
+   struct bta_eq_cfg eq={
+    __atomic_load_n(&s->eq_bass,__ATOMIC_RELAXED),
+    __atomic_load_n(&s->eq_mid,__ATOMIC_RELAXED),
+    __atomic_load_n(&s->eq_treble,__ATOMIC_RELAXED),
+    __atomic_load_n(&s->eq_balance,__ATOMIC_RELAXED),
+    (unsigned char)(__atomic_load_n(&s->eq_bass_boost,__ATOMIC_RELAXED)?1:0),
+    (unsigned char)(__atomic_load_n(&s->eq_night_mode,__ATOMIC_RELAXED)?1:0),
+    (unsigned char)(__atomic_load_n(&s->eq_mono,__ATOMIC_RELAXED)?1:0),
+    0
+   };
    s->readpos=bta_dsp_process(&s->dsp,s->ring,s->readpos,bta_target_gain(vol,vsync),
-                              pcm,&peak,&nans,&clips,memcpy);
+                              &eq,pcm,&peak,&nans,&clips,memcpy);
    s->cur.nan_samples+=nans;
    s->cur.clipped+=clips;
    rem=bta_ring_avail(writepos,s->readpos);
@@ -1067,7 +1378,16 @@ static unsigned audio_tick(struct app*a,u64 now){
   }else if(rc>0){
    st->errors=0;st->packets++;st->ok_at=send_at;
    if(peak>st->meter_peak)st->meter_peak=peak;
+   if(!testing){
+    for(unsigned k=0;k<192;k++){
+     int sl=pcm[2*k],sr=pcm[2*k+1];
+     unsigned ml=(unsigned)(sl<0?-sl:sl),mr=(unsigned)(sr<0?-sr:sr);
+     if(ml>peak_l)peak_l=ml;if(mr>peak_r)peak_r=mr;
+    }
+   }
    atomic_max_u(&s->live_meter_peak,peak);
+   atomic_max_u(&s->live_meter_l,peak_l);
+   atomic_max_u(&s->live_meter_r,peak_r);
   }else{
    st->errors=0;
   }
@@ -1221,7 +1541,11 @@ static void collect_audio(struct app*a,u64 now,int beat){
  }
  copy_audio_stats(a,&snap);
  if(beat)a->level=__atomic_exchange_n(&s->live_level,0,__ATOMIC_RELAXED);
- if(meter_due)a->meter_peak=__atomic_exchange_n(&s->live_meter_peak,0,__ATOMIC_RELAXED);
+ if(meter_due){
+  a->meter_peak=__atomic_exchange_n(&s->live_meter_peak,0,__ATOMIC_RELAXED);
+  a->meter_peak_l=__atomic_exchange_n(&s->live_meter_l,0,__ATOMIC_RELAXED);
+  a->meter_peak_r=__atomic_exchange_n(&s->live_meter_r,0,__ATOMIC_RELAXED);
+ }
  enum audio_fault fault=__atomic_load_n(&s->fault,__ATOMIC_ACQUIRE);
  u32 writepos=__atomic_load_n(&s->bad_writepos,__ATOMIC_RELAXED);
  u32 readpos=__atomic_load_n(&s->readpos,__ATOMIC_RELAXED);
@@ -1263,7 +1587,14 @@ static void collect_audio(struct app*a,u64 now,int beat){
  if(meter_due){
   unsigned p=a->meter_peak*100/32767;if(p>100)p=100;
   unsigned hold=(unsigned)a->meter*7/10;
-  a->meter=(int)(p>hold?p:hold);a->meter_at=now+80000;
+  a->meter=(int)(p>hold?p:hold);
+  unsigned pl=a->meter_peak_l*100/32767;if(pl>100)pl=100;
+  unsigned hl=(unsigned)a->meter_l*7/10;
+  a->meter_l=(int)(pl>hl?pl:hl);
+  unsigned pr=a->meter_peak_r*100/32767;if(pr>100)pr=100;
+  unsigned hr=(unsigned)a->meter_r*7/10;
+  a->meter_r=(int)(pr>hr?pr:hr);
+  a->meter_at=now+80000;
  }
  if(backlog&&now>=a->resync_warn_at){
   a->resync_warn_at=now+5000000;
@@ -1273,7 +1604,7 @@ static void collect_audio(struct app*a,u64 now,int beat){
  if(error_count&&wlog_begin(a,now,"ERR audio_ioctl")){wlog_raw(a,"rc=");wlog_dec(a,error_rc);wlog_raw(a," errors=");wlog_dec(a,(long)error_count);wlog_end(a,1);}
  if(limit){
   if(wlog_begin(a,now,"ERR relink_limit")){wlog_raw(a,"relinks=3");wlog_end(a,1);}
-  say(a,"The PS4 keeps refusing audio for ",". Turn the headphones off and on.");
+  say(a,"The PS4 keeps refusing audio for ",". Turn the device off and on.");
  }
  if(fault==AUDIO_RING_RESET){
   u32 hdr=a->ring?*(volatile u32*)a->ring:0;
@@ -1356,10 +1687,34 @@ static unsigned status(struct app*a,char*out,unsigned cap){
  field(&w,"diag_chunks",(long)__atomic_load_n(&a->diag.sent_chunks,__ATOMIC_RELAXED));
  field(&w,"diag_failed",(long)__atomic_load_n(&a->diag.failed_sends,__ATOMIC_RELAXED));
  field(&w,"diag_dropped",(long)__atomic_load_n(&a->diag.dropped,__ATOMIC_RELAXED));
+ field(&w,"diag_opt_out",a->diag_opt_out);
+ field(&w,"sec_mode",a->sec_mode);
+ field(&w,"sec_pin_set",a->sec_pin[0]?1:0);
+ field(&w,"silence_min",a->silence_min);
+ field(&w,"silence_rem_s",silence_rem_sec(a,now));
+ field(&w,"eq_bass",a->eq.bass_db);
+ field(&w,"eq_mid",a->eq.mid_db);
+ field(&w,"eq_treble",a->eq.treble_db);
+ field(&w,"balance",a->eq.balance);
+ field(&w,"bass_boost",(int)a->eq.bass_boost);
+ field(&w,"night_mode",(int)a->eq.night_mode);
+ field(&w,"mono",(int)a->eq.mono);
  char mac[13];mac_text(a->target.address,mac);append(&w,",\"selected\":");quoted(&w,mac);append(&w,",\"name\":");quoted(&w,a->target.name);
  append(&w,",\"devices\":[");int first=1;
  for(unsigned i=0;i<a->devices.count;i++){struct bt_device*d=&a->devices.items[i];if(!bt_is_audio(d)&&d->address!=a->target.address)continue;
   if(!first)append(&w,",");first=0;mac_text(d->address,mac);append(&w,"{\"address\":");quoted(&w,mac);append(&w,",\"name\":");quoted(&w,d->name);field(&w,"audio",!!(d->services&8));append(&w,"}");}
+ append(&w,"],\"profiles\":[");
+ for(u32 i=0;i<a->profile_count;i++){
+  const struct saved_profile_data*p=&a->profiles[i];
+  if(i)append(&w,",");
+  mac_text(p->address,mac);
+  append(&w,"{\"address\":");quoted(&w,mac);append(&w,",\"name\":");quoted(&w,p->name);
+  field(&w,"volume",p->volume);field(&w,"preset",p->preset);field(&w,"joint",p->joint);
+  field(&w,"eq_bass",p->eq.bass_db);field(&w,"eq_mid",p->eq.mid_db);field(&w,"eq_treble",p->eq.treble_db);
+  field(&w,"balance",p->eq.balance);field(&w,"bass_boost",(int)p->eq.bass_boost);
+  field(&w,"night_mode",(int)p->eq.night_mode);field(&w,"mono",(int)p->eq.mono);
+  append(&w,"}");
+ }
  append(&w,"]}");return w.used;
 }
 /* Oldest first: [seq,t,pkts,refused,failed,late8,late16,late50,maxgap_us,maxsend_us,maxback_ms,peak]. */
@@ -1370,8 +1725,128 @@ static unsigned timing_json(struct app*a,char*out,unsigned cap){
   append(&w,"[");for(int k=0;k<12;k++){if(k)append(&w,",");number(&w,v[k]);}append(&w,"]");}
  append(&w,"]}");return w.used;
 }
+static void st_set_str(char*dst,unsigned cap,const char*src){
+ unsigned i=0;while(src&&src[i]&&i+1<cap){dst[i]=src[i];i++;}dst[i]=0;
+}
+static int st_is_foreground(struct app*a,u64 now){
+ u64 until=__atomic_load_n(&a->update.app_foreground_until,__ATOMIC_ACQUIRE);
+ return until&&now<=until;
+}
+static void st_restore(struct app*a){
+ a->volume=a->st_saved_vol;
+ a->preset=a->st_saved_preset;
+ a->eq=a->st_saved_eq;
+ a->test_until=0;
+ a->st_sub_at=0;
+ a->st_fg_lost_at=0;
+ if(a->streaming&&a->volume_synced){a->avrcp_retries=0;avrcp_set_volume(a,a->volume);}
+ sync_audio_controls(a);
+}
+static int st_sub_count_for(int step){
+ if(step==BTA_ST_STEP_VOLUME)return 4;
+ if(step==BTA_ST_STEP_EQ_DSP)return 7;
+ return 1;
+}
+static void st_apply_stage(struct app*a,int step,int sub,u64 now){
+ a->st_step=step;a->st_sub=sub;a->st_sub_count=st_sub_count_for(step);
+ memset(&a->eq,0,sizeof(a->eq));
+ if(step==BTA_ST_STEP_VOLUME){
+  static const int vols[4]={50,100,130,150};
+  static const char*labels[4]={"50% Normal","100% Full","130% Boost","150% Max + Limiter"};
+  if(sub<0||sub>=4)sub=0;
+  a->st_sub=sub;a->volume=vols[sub];a->preset=a->st_saved_preset;
+  st_set_str(a->st_label,sizeof(a->st_label),labels[sub]);
+  a->test_until=now+1900000ULL;
+  a->st_sub_at=now+1800000ULL;
+  if(a->volume_synced){a->avrcp_retries=0;avrcp_set_volume(a,a->volume);}
+ }else if(step==BTA_ST_STEP_EQ_DSP){
+  static const char*labels[7]={
+   "Flat Baseline","Bass +10 dB","Bass Boost","Night Mode",
+   "Balance Left","Balance Right","Mono + Preset Switch"
+  };
+  if(sub<0||sub>=7)sub=0;
+  a->st_sub=sub;
+  int safe_v=a->st_saved_vol;if(safe_v<45)safe_v=45;if(safe_v>70)safe_v=70;
+  a->volume=safe_v;
+  if(sub==1)a->eq.bass_db=10;
+  else if(sub==2)a->eq.bass_boost=1;
+  else if(sub==3)a->eq.night_mode=1;
+  else if(sub==4)a->eq.balance=-100;
+  else if(sub==5)a->eq.balance=100;
+  else if(sub==6){a->eq.mono=1;a->preset=(a->st_saved_preset+1)%BTA_PRESET_COUNT;}
+  st_set_str(a->st_label,sizeof(a->st_label),labels[sub]);
+  a->test_until=now+1700000ULL;
+  a->st_sub_at=now+1600000ULL;
+ }else{
+  a->volume=a->st_saved_vol;a->preset=a->st_saved_preset;a->eq=a->st_saved_eq;
+  st_set_str(a->st_label,sizeof(a->st_label),"Listen to audio & confirm");
+  a->test_until=now+1800000ULL;
+  a->st_sub_at=0;
+ }
+ sync_audio_controls(a);
+}
+static void st_finish(struct app*a,int state,const char*err){
+ st_restore(a);
+ a->st_state=state;
+ st_set_str(a->st_error,sizeof(a->st_error),err?err:"");
+ if(state==BTA_ST_DONE)st_set_str(a->st_label,sizeof(a->st_label),"Complete");
+ else if(state==BTA_ST_CANCELLED)st_set_str(a->st_label,sizeof(a->st_label),"Cancelled");
+ else st_set_str(a->st_label,sizeof(a->st_label),"Aborted");
+ sync_audio_controls(a);
+}
+static void st_tick(struct app*a,u64 now){
+ if(a->st_state!=BTA_ST_RUNNING)return;
+ if(!a->streaming||a->bt<0){
+  st_finish(a,BTA_ST_ERROR,"Bluetooth device disconnected.");return;
+ }
+ if(!st_is_foreground(a,now)){
+  if(!a->st_fg_lost_at)a->st_fg_lost_at=now;
+  else if(now-a->st_fg_lost_at>3000000ULL){
+   st_finish(a,BTA_ST_ERROR,"App moved to background.");return;
+  }
+ }else{
+  a->st_fg_lost_at=0;
+ }
+ if(a->st_sub_at&&now>=a->st_sub_at){
+  int next=(a->st_sub+1)%st_sub_count_for(a->st_step);
+  st_apply_stage(a,a->st_step,next,now);
+ }
+}
+static unsigned selftest_json(struct app*a,char*out,unsigned cap){
+ static const char*sn[5]={"idle","running","done","cancelled","error"};
+ static const char*stepn[3]={"volume","eq_dsp","connect_audio"};
+ int st=a->st_state;if(st<0||st>4)st=0;
+ int sp=a->st_step;if(sp<0||sp>=BTA_ST_STEP_COUNT)sp=0;
+ u64 now=a->clock();
+ struct writer w={out,0,cap};
+ append(&w,"{\"state\":");quoted(&w,sn[st]);
+ field(&w,"id",(long)a->st_id);
+ field(&w,"step",sp);
+ append(&w,",\"step_name\":");quoted(&w,stepn[sp]);
+ field(&w,"sub",a->st_sub);
+ field(&w,"sub_count",a->st_sub_count);
+ append(&w,",\"label\":");quoted(&w,a->st_label);
+ append(&w,",\"error\":");quoted(&w,a->st_error);
+ field(&w,"fg",st_is_foreground(a,now));
+ field(&w,"streaming",a->streaming);
+ field(&w,"meter_l",a->meter_l);
+ field(&w,"meter_r",a->meter_r);
+ append(&w,",\"results\":{\"volume\":");number(&w,a->st_res[0]);
+ append(&w,",\"eq_dsp\":");number(&w,a->st_res[1]);
+ append(&w,",\"connect_audio\":");number(&w,a->st_res[2]);
+ append(&w,"}}");
+ return w.used;
+}
 static unsigned native_status(struct app*a,char*out){struct bt_native*n=(void*)out;memset(n,0,sizeof(*n));n->magic=BT_NATIVE_MAGIC;n->version=2;n->volume=a->volume;n->streaming=a->streaming;n->wanted=a->wanted;n->tv=a->tv;n->muted=a->muted==1;n->scanning=a->scanning;n->pin_pending=a->pin_pending;n->selected=a->target.address;memcpy(n->message,a->message,sizeof(n->message));for(unsigned i=0;i<a->devices.count;i++)if(bt_is_audio(&a->devices.items[i])||a->devices.items[i].address==a->target.address)n->devices[n->count++]=a->devices.items[i];
  u64 now=a->clock();n->link=link_state(a);n->attempts=(int)a->attempts;n->retry_ms=retry_in_ms(a,now);n->meter=a->meter;n->quiet_ms=quiet_for_ms(a,now);n->test=now<a->test_until;n->connect_rc=(int)a->connect_rc;n->audio_rc=(int)a->last_rc;n->volume_synced=a->volume_synced;n->preset=a->preset;n->bitpool=a->bp_cur;
+ n->eq_bass=a->eq.bass_db;n->eq_mid=a->eq.mid_db;n->eq_treble=a->eq.treble_db;n->balance=a->eq.balance;
+ n->bass_boost=(int)a->eq.bass_boost;n->night_mode=(int)a->eq.night_mode;n->mono=(int)a->eq.mono;
+ n->diag_opt_out=a->diag_opt_out;n->sec_mode=a->sec_mode;n->sec_pin_set=a->sec_pin[0]?1:0;
+ n->silence_min=a->silence_min;n->silence_rem_s=silence_rem_sec(a,now);
+ n->st_state=a->st_state;n->st_step=a->st_step;n->st_sub=a->st_sub;n->st_sub_count=a->st_sub_count;
+ for(int i=0;i<BTA_ST_STEP_COUNT;i++)n->st_res[i]=a->st_res[i];
+ n->meter_l=a->meter_l;n->meter_r=a->meter_r;
+ memcpy(n->st_label,a->st_label,sizeof(n->st_label));
  return sizeof(*n);}
 static void response(struct client*c,const char*code,const char*type,const char*body,unsigned n){
  struct writer w={c->output,0,sizeof(c->output)};append(&w,"HTTP/1.1 ");append(&w,code);append(&w,"\r\nContent-Type: ");append(&w,type);append(&w,"\r\nContent-Length: ");number(&w,n);
@@ -1506,9 +1981,57 @@ static void dismiss_announcement(const struct bta_announcement*a,struct client*c
  response(c,"204 No Content","application/json","",0);
 }
 
+static int extract_hdr_value(char*req,const char*name,char*out,unsigned cap){
+ char*v=header(req,name);if(!v||!cap)return 0;
+ unsigned n=0;while(v[n]&&v[n]!='\r'&&v[n]!='\n'&&n+1<cap){out[n]=v[n];n++;}
+ out[n]=0;return (int)n;
+}
 static void dispatch(struct app*a,struct client*c,unsigned body_len){
  char body[12000];
  if(!host_valid(c->input)){wlog_http_rej(a,"host",c->input);response(c,"403 Forbidden","text/plain","Use the PS4 IP address.",23);return;}
+ if(!c->loopback&&a->sec_mode==BTA_SEC_LOCAL_ONLY){
+  wlog_http_rej(a,"local_only",c->input);
+  response(c,"403 Forbidden","text/plain","Localhost-only mode is enabled.",31);
+  return;
+ }
+ int is_root=starts(c->input,"GET / HTTP/1.");
+ int is_auth_status=starts(c->input,"GET /api/auth/status HTTP/1.");
+ int is_auth_check=starts(c->input,"POST /api/auth/check HTTP/1.");
+ if(is_auth_status){
+  struct writer w={body,0,sizeof(body)};
+  append(&w,"{\"sec_mode\":");number(&w,a->sec_mode);
+  field(&w,"pin_required",(!c->loopback&&a->sec_mode==BTA_SEC_PIN&&a->sec_pin[0])?1:0);
+  field(&w,"loopback",c->loopback?1:0);
+  append(&w,"}");
+  response(c,"200 OK","application/json",body,w.used);return;
+ }
+ if(is_auth_check){
+  char*ctrl=header(c->input,"x-bta-control");
+  if(!ctrl||!starts(ctrl,"1\r\n")){response(c,"403 Forbidden","text/plain","Control header required.",24);return;}
+  if(c->loopback||a->sec_mode!=BTA_SEC_PIN||!a->sec_pin[0]){
+   response(c,"200 OK","application/json","{\"ok\":true}",11);return;
+  }
+  u64 now=a->clock();
+  if(now<a->sec_lock_until){response(c,"429 Too Many Requests","text/plain","Too many wrong PIN attempts.",28);return;}
+  char gp[16];int gn=extract_hdr_value(c->input,"x-bta-pin",gp,sizeof(gp));
+  if(gn>0&&pin_matches(a->sec_pin,gp,(unsigned)gn)){
+   a->sec_fail_count=0;a->sec_lock_until=0;
+   response(c,"200 OK","application/json","{\"ok\":true}",11);return;
+  }
+  a->sec_fail_count++;
+  if(a->sec_fail_count>=5){a->sec_lock_until=now+10000000ULL;a->sec_fail_count=0;}
+  response(c,"401 Unauthorized","text/plain","Invalid PIN.",12);return;
+ }
+ if(!c->loopback&&a->sec_mode==BTA_SEC_PIN&&a->sec_pin[0]&&!is_root){
+  u64 now=a->clock();
+  if(now<a->sec_lock_until){response(c,"429 Too Many Requests","text/plain","Too many wrong PIN attempts.",28);return;}
+  char gp[16];int gn=extract_hdr_value(c->input,"x-bta-pin",gp,sizeof(gp));
+  if(gn<=0||!pin_matches(a->sec_pin,gp,(unsigned)gn)){
+   if(gn>0){a->sec_fail_count++;if(a->sec_fail_count>=5){a->sec_lock_until=now+10000000ULL;a->sec_fail_count=0;}}
+   response(c,"401 Unauthorized","text/plain","PIN required.",13);return;
+  }
+  a->sec_fail_count=0;a->sec_lock_until=0;
+ }
  if(starts(c->input,"GET " BTA_UPDATE_TEST_PATH " HTTP/1.")||
     starts(c->input,"POST " BTA_UPDATE_TEST_PATH " HTTP/1.")||
     starts(c->input,"POST " BTA_UPDATE_TEST_PATH "/reset HTTP/1.")){
@@ -1551,6 +2074,7 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   wlog_http_first(a,4,"/api/native",c->input);unsigned n=native_status(a,body);response(c,"200 OK","application/octet-stream",body,n);return;
  }
  if(starts(c->input,"GET /api/status HTTP/1.")){wlog_http_first(a,8,"/api/status",c->input);unsigned n=status(a,body,sizeof(body));response(c,"200 OK","application/json",body,n);return;}
+ if(starts(c->input,"GET /api/selftest/status HTTP/1.")){unsigned n=selftest_json(a,body,sizeof(body));response(c,"200 OK","application/json",body,n);return;}
  if(starts(c->input,"GET /api/timing HTTP/1.")){wlog_http_first(a,16,"/api/timing",c->input);unsigned n=timing_json(a,body,sizeof(body));response(c,"200 OK","application/json",body,n);return;}
  char*control=header(c->input,"x-bta-control");
  if(!starts(c->input,"POST ")||!control||!starts(control,"1\r\n")){wlog_http_rej(a,"ctrl",c->input);response(c,"403 Forbidden","text/plain","Control header required.",24);return;}
@@ -1583,11 +2107,103 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   u64 mac=parse_mac(c->input+17);refresh_devices(a);struct bt_device*d=device(a,mac);
   if(!mac||!d||!bt_is_audio(d)){wlog_http_rej(a,"select_bad",c->input);response(c,"400 Bad Request","text/plain","Select a listed audio device.",29);return;}
   struct bt_device chosen=*d;u64 old=a->target.address;end_scan(a);stop_audio(a);
+  if(old&&old!=mac)save_active_profile(a);
   if(save_target(a,&chosen)){response(c,"500 Internal Server Error","text/plain","Cannot save selection.",22);return;}
-  load_joint(a);
+  apply_profile_for_target(a);
   if(old!=mac&&a->bt>=0)sc3(54,a->bt,0x8008620b,(long)&old);
-  a->wanted=1;a->next_try=0;a->poll_at=0;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;reset_audio_retries(a,1);sc3(10,(long)TV_ON,0,0);a->tv=0;say(a,"Connecting to ","...");
+  a->wanted=1;a->next_try=0;a->poll_at=0;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;a->silence_since_us=0;reset_audio_retries(a,1);sc3(10,(long)TV_ON,0,0);a->tv=0;say(a,"Connecting to ","...");
   if(wlog_begin(a,a->clock(),"cmd_select")){wlog_raw(a,"mac=");wlog_mac(a,mac);wlog_raw(a," name=");wlog_str(a,chosen.name);wlog_raw(a," joint=");wlog_dec(a,a->joint);wlog_end(a,1);}
+ }
+ else if(starts(c->input,"POST /api/profile/select/")){
+  u64 mac=parse_mac(c->input+25);int idx=find_profile(a,mac);
+  if(!mac||idx<0){response(c,"404 Not Found","text/plain","Saved profile not found.",24);return;}
+  u64 old=a->target.address;end_scan(a);stop_audio(a);
+  if(old&&old!=mac)save_active_profile(a);
+  struct bt_device chosen;memset(&chosen,0,sizeof(chosen));
+  chosen.address=mac;chosen.services=8;
+  memcpy(chosen.name,a->profiles[idx].name,sizeof(chosen.name));chosen.name[95]=0;
+  if(save_target(a,&chosen)){response(c,"500 Internal Server Error","text/plain","Cannot save selection.",22);return;}
+  apply_profile_for_target(a);
+  if(old!=mac&&a->bt>=0)sc3(54,a->bt,0x8008620b,(long)&old);
+  a->wanted=1;a->next_try=0;a->poll_at=0;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;a->silence_since_us=0;reset_audio_retries(a,1);sc3(10,(long)TV_ON,0,0);a->tv=0;say(a,"Connecting to ","...");
+  if(wlog_begin(a,a->clock(),"cmd_profile_select")){wlog_raw(a,"mac=");wlog_mac(a,mac);wlog_raw(a," name=");wlog_str(a,chosen.name);wlog_end(a,1);}
+ }
+ else if(starts(c->input,"POST /api/profile/forget/")){
+  u64 mac=parse_mac(c->input+25);int idx=find_profile(a,mac);
+  if(!mac||idx<0){response(c,"404 Not Found","text/plain","Saved profile not found.",24);return;}
+  if(a->streaming&&a->target.address==mac){response(c,"409 Conflict","text/plain","Disconnect before forgetting active device.",43);return;}
+  if(forget_profile_mac(a,mac)){response(c,"500 Internal Server Error","text/plain","Cannot save profiles.",21);return;}
+  if(wlog_begin(a,a->clock(),"cmd_profile_forget")){wlog_raw(a,"mac=");wlog_mac(a,mac);wlog_end(a,1);}
+ }
+ else if(starts(c->input,"POST /api/eq/reset HTTP/1.")){
+  memset(&a->eq,0,sizeof(a->eq));
+  if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/bass/")){
+  int v=0;unsigned u=0;const char*p=c->input+18;
+  if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||v<BTA_EQ_MIN_DB||v>BTA_EQ_MAX_DB){response(c,"400 Bad Request","text/plain","Bass must be -12 to 12.",23);return;}
+  a->eq.bass_db=v;if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/mid/")){
+  int v=0;unsigned u=0;const char*p=c->input+17;
+  if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||v<BTA_EQ_MIN_DB||v>BTA_EQ_MAX_DB){response(c,"400 Bad Request","text/plain","Mid must be -12 to 12.",22);return;}
+  a->eq.mid_db=v;if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/treble/")){
+  int v=0;unsigned u=0;const char*p=c->input+20;
+  if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||v<BTA_EQ_MIN_DB||v>BTA_EQ_MAX_DB){response(c,"400 Bad Request","text/plain","Treble must be -12 to 12.",25);return;}
+  a->eq.treble_db=v;if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/balance/")){
+  int v=0;unsigned u=0;const char*p=c->input+21;
+  if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||v<BTA_BAL_MIN||v>BTA_BAL_MAX){response(c,"400 Bad Request","text/plain","Balance must be -100 to 100.",28);return;}
+  a->eq.balance=v;if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/bass-boost/")){
+  const char*p=c->input+24;if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Value must be 0 or 1.",21);return;}
+  a->eq.bass_boost=(unsigned char)(p[0]-'0');if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/night/")){
+  const char*p=c->input+19;if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Value must be 0 or 1.",21);return;}
+  a->eq.night_mode=(unsigned char)(p[0]-'0');if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/eq/mono/")){
+  const char*p=c->input+18;if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Value must be 0 or 1.",21);return;}
+  a->eq.mono=(unsigned char)(p[0]-'0');if(a->target.address)save_active_profile(a);
+ }
+ else if(starts(c->input,"POST /api/privacy/diag/")){
+  const char*p=c->input+23;if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Value must be 0 or 1.",21);return;}
+  int enable=(p[0]=='1');
+  if(enable){if(exists(DIAG_OPT_OUT_PATH)&&sc3(10,(long)DIAG_OPT_OUT_PATH,0,0)<0){response(c,"500 Internal Server Error","text/plain","Cannot save privacy setting.",28);return;}}
+  else{if(put(DIAG_OPT_OUT_PATH,"off\n",4)){response(c,"500 Internal Server Error","text/plain","Cannot save privacy setting.",28);return;}}
+  a->diag_opt_out=enable?0:1;
+  diag_set_opt_out(&a->diag,a->diag_opt_out);
+ }
+ else if(starts(c->input,"POST /api/security/mode/")){
+  const char*p=c->input+24;
+  if(p[0]<'0'||p[0]>='0'+BTA_SEC_COUNT||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Mode must be 0-2.",17);return;}
+  int m=p[0]-'0';
+  if(m==BTA_SEC_PIN&&!a->sec_pin[0]){response(c,"400 Bad Request","text/plain","Set a 4-8 digit PIN first.",26);return;}
+  a->sec_mode=m;a->sec_fail_count=0;a->sec_lock_until=0;
+  if(save_security(a)){response(c,"500 Internal Server Error","text/plain","Cannot save security setting.",29);return;}
+ }
+ else if(starts(c->input,"POST /api/security/pin/")){
+  const char*p=c->input+23;unsigned n=0;char np[9];
+  while(p[n]>='0'&&p[n]<='9'&&n<8){np[n]=p[n];n++;}np[n]=0;
+  if(!valid_pin_str(np,n)||!starts(p+n," HTTP/1.")){response(c,"400 Bad Request","text/plain","PIN must be 4-8 digits.",23);return;}
+  memcpy(a->sec_pin,np,sizeof(a->sec_pin));a->sec_fail_count=0;a->sec_lock_until=0;
+  if(save_security(a)){response(c,"500 Internal Server Error","text/plain","Cannot save PIN.",16);return;}
+ }
+ else if(starts(c->input,"POST /api/security/pin-clear HTTP/1.")){
+  memset(a->sec_pin,0,sizeof(a->sec_pin));
+  if(a->sec_mode==BTA_SEC_PIN)a->sec_mode=BTA_SEC_OFF;
+  a->sec_fail_count=0;a->sec_lock_until=0;
+  if(save_security(a)){response(c,"500 Internal Server Error","text/plain","Cannot save security setting.",29);return;}
+ }
+ else if(starts(c->input,"POST /api/silence/")){
+  int v=0;unsigned u=0;const char*p=c->input+18;
+  if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||!valid_silence_min(v)){response(c,"400 Bad Request","text/plain","Use 0, 5, 15, 30, or 60.",24);return;}
+  if(save_silence(a,v)){response(c,"500 Internal Server Error","text/plain","Cannot save timeout.",20);return;}
  }
  else if(starts(c->input,"POST /api/pin/")){
   char pin[17];unsigned n=0;const char*p=c->input+14;while(p[n]>='0'&&p[n]<='9'&&n<16){pin[n]=p[n];n++;}
@@ -1599,7 +2215,7 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
  else if(starts(c->input,"POST /api/volume/")){
   const char*p=c->input+17;unsigned value=0,n=0;
   while(p[n]>='0'&&p[n]<='9'&&n<3){value=value*10+(unsigned)(p[n]-'0');n++;}
-  if(!n||value>100||!starts(p+n," HTTP/1.")){wlog_http_rej(a,"vol_bad",c->input);response(c,"400 Bad Request","text/plain","Volume must be 0-100.",21);return;}
+  if(!n||value>BTA_VOL_MAX||!starts(p+n," HTTP/1.")){wlog_http_rej(a,"vol_bad",c->input);response(c,"400 Bad Request","text/plain","Volume must be 0-150.",21);return;}
   if(save_volume(a,(int)value)){response(c,"500 Internal Server Error","text/plain","Cannot save volume.",19);return;}
   a->avrcp_retries=0;avrcp_set_volume(a,(int)value);
   if(wlog_begin(a,a->clock(),"cmd_volume")){wlog_raw(a,"vol=");wlog_dec(a,a->volume);wlog_raw(a," synced=");wlog_dec(a,a->volume_synced);wlog_end(a,0);}
@@ -1612,23 +2228,52 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   if(wlog_begin(a,a->clock(),"cmd_preset")){wlog_raw(a,"preset=");wlog_dec(a,a->preset);wlog_end(a,0);}
  }
  else if(starts(c->input,"POST /api/test HTTP/1.")){
-  if(!a->streaming||a->bt<0||a->btstate<5||a->btstate>6){wlog_http_rej(a,"test_unlinked",c->input);response(c,"409 Conflict","text/plain","Connect headphones first.",25);return;}
+  if(!a->streaming||a->bt<0||a->btstate<5||a->btstate>6){wlog_http_rej(a,"test_unlinked",c->input);response(c,"409 Conflict","text/plain","Connect a device first.",23);return;}
   a->test_until=a->clock()+2000000;message(a,"Playing test tone.");
   if(wlog_begin(a,a->clock(),"cmd_test")){wlog_raw(a,"2s");wlog_end(a,0);}
  }
+ else if(starts(c->input,"POST /api/selftest/start HTTP/1.")){
+  u64 now=a->clock();
+  if(!a->streaming||a->bt<0||a->btstate<5||a->btstate>6){response(c,"409 Conflict","text/plain","No Bluetooth audio device connected.",36);return;}
+  if(!st_is_foreground(a,now)){response(c,"409 Conflict","text/plain","Open BTAudio4 in the foreground first.",38);return;}
+  if(a->st_state==BTA_ST_RUNNING){response(c,"409 Conflict","text/plain","Self-test already running.",26);return;}
+  a->st_id++;a->st_state=BTA_ST_RUNNING;a->st_fg_lost_at=0;
+  a->st_saved_vol=a->volume;a->st_saved_preset=a->preset;a->st_saved_eq=a->eq;
+  for(int i=0;i<BTA_ST_STEP_COUNT;i++)a->st_res[i]=BTA_STRES_PENDING;
+  st_set_str(a->st_error,sizeof(a->st_error),"");
+  st_apply_stage(a,BTA_ST_STEP_VOLUME,0,now);
+  unsigned n=selftest_json(a,body,sizeof(body));response(c,"200 OK","application/json",body,n);return;
+ }
+ else if(starts(c->input,"POST /api/selftest/answer/")){
+  if(a->st_state!=BTA_ST_RUNNING){response(c,"409 Conflict","text/plain","No self-test running.",21);return;}
+  const char*p=c->input+26;u64 now=a->clock();
+  if(starts(p,"cancel HTTP/1.")){
+   st_finish(a,BTA_ST_CANCELLED,"");
+  }else if(starts(p,"replay HTTP/1.")){
+   st_apply_stage(a,a->st_step,0,now);
+  }else if(starts(p,"pass HTTP/1.")||starts(p,"fail HTTP/1.")){
+   int res=starts(p,"pass HTTP/1.")?BTA_STRES_PASS:BTA_STRES_FAIL;
+   if(a->st_step>=0&&a->st_step<BTA_ST_STEP_COUNT)a->st_res[a->st_step]=res;
+   if(a->st_step+1<BTA_ST_STEP_COUNT)st_apply_stage(a,a->st_step+1,0,now);
+   else st_finish(a,BTA_ST_DONE,"");
+  }else{
+   response(c,"400 Bad Request","text/plain","Invalid answer.",15);return;
+  }
+  unsigned n=selftest_json(a,body,sizeof(body));response(c,"200 OK","application/json",body,n);return;
+ }
  else if(starts(c->input,"POST /api/connect HTTP/1.")){a->wanted=1;reset_audio_retries(a,0);sc3(10,(long)TV_ON,0,0);a->tv=0;if(!a->streaming){end_scan(a);a->phase=0;a->next_try=0;a->poll_at=0;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;say(a,"Connecting to ","...");}if(wlog_begin(a,a->clock(),"cmd_connect")){wlog_raw(a,"streaming=");wlog_dec(a,a->streaming);wlog_end(a,1);}}
- else if(starts(c->input,"POST /api/stop HTTP/1.")){if(wlog_begin(a,a->clock(),"cmd_stop")){wlog_raw(a,"ok");wlog_end(a,1);}a->wanted=0;end_scan(a);stop_audio(a);drop_link(a);reset_audio_retries(a,1);closefd(a->bt);a->bt=-1;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;message(a,"Earbud audio stopped. TV sound restored.");}
+ else if(starts(c->input,"POST /api/stop HTTP/1.")){if(wlog_begin(a,a->clock(),"cmd_stop")){wlog_raw(a,"ok");wlog_end(a,1);}a->wanted=0;end_scan(a);stop_audio(a);drop_link(a);reset_audio_retries(a,1);closefd(a->bt);a->bt=-1;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;message(a,"Bluetooth audio stopped. TV sound restored.");}
  else if(starts(c->input,"POST /api/joint-on HTTP/1.")){
-  if(!a->target.address){wlog_http_rej(a,"joint_nosel",c->input);response(c,"409 Conflict","text/plain","Select headphones first.",24);return;}
+  if(!a->target.address){wlog_http_rej(a,"joint_nosel",c->input);response(c,"409 Conflict","text/plain","Select a device first.",22);return;}
   char p[40];joint_path(a->target.address,p);sc3(10,(long)p,0,0);
-  a->joint=1;message(a,"Joint stereo is on for these headphones.");
+  a->joint=1;save_active_profile(a);message(a,"Joint stereo is on for this device.");
   if(wlog_begin(a,a->clock(),"cmd_joint")){wlog_raw(a,"joint=1");wlog_end(a,1);}
  }
  else if(starts(c->input,"POST /api/joint-off HTTP/1.")){
-  if(!a->target.address){wlog_http_rej(a,"joint_nosel",c->input);response(c,"409 Conflict","text/plain","Select headphones first.",24);return;}
+  if(!a->target.address){wlog_http_rej(a,"joint_nosel",c->input);response(c,"409 Conflict","text/plain","Select a device first.",22);return;}
   char p[40];joint_path(a->target.address,p);
   if(put(p,"on\n",3)){wlog_http_rej(a,"joint_save",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}
-  a->joint=0;message(a,"Joint stereo is off for these headphones.");
+  a->joint=0;save_active_profile(a);message(a,"Joint stereo is off for this device.");
   if(wlog_begin(a,a->clock(),"cmd_joint")){wlog_raw(a,"joint=0");wlog_end(a,1);}
  }
  else if(starts(c->input,"POST /api/tv-on HTTP/1.")){if(put(TV_ON,"on\n",3)){wlog_http_rej(a,"tv_save",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}a->tv=1;mute(a,0);if(wlog_begin(a,a->clock(),"cmd_tv")){wlog_raw(a,"tv=1");wlog_end(a,0);}}
@@ -1801,8 +2446,8 @@ void*bta_worker(void*arg){
  if(resolve("sceKernelUsleep",&a.sleep)||resolve("sceKernelGetProcessTime",&a.clock)||resolve("shm_open",&a.shm)||resolve("mmap",&a.map)||resolve("munmap",&a.unmap)||!a.sleep||!a.clock||!a.shm||!a.map||!a.unmap){closefd(a.listener);return 0;}
  sc3(136,(long)"/data/bta_audio",0777,0);sc3(15,(long)"/data/bta_audio",0777,0);sc3(10,(long)BTA_STOP,0,0);
  if(exists(WORKER_LOG))sc3(128,(long)WORKER_LOG,(long)WORKER_LOG_PREV,0);
- load_target(&a);load_joint(&a);load_volume(&a);load_preset(&a);a.tv=exists(TV_ON);a.no_widen=exists(NO_WIDEN);a.hdmi=sc3(5,(long)"/dev/hdmi",2,0);
- message(&a,"Ready. Select your headphones and press Connect.");notify("Bluetooth Audio is ready and idle. Open the home-screen app, then press Connect. Web controls: http://127.0.0.1:8097/ (or your PS4 IP on port 8097).");
+ load_target(&a);load_joint(&a);load_volume(&a);load_preset(&a);load_profiles(&a);if(a.target.address)apply_profile_for_target(&a);load_security(&a);load_silence(&a);a.diag_opt_out=exists(DIAG_OPT_OUT_PATH)?1:0;a.tv=exists(TV_ON);a.no_widen=exists(NO_WIDEN);a.hdmi=sc3(5,(long)"/dev/hdmi",2,0);
+ message(&a,"Ready. Select an audio device and press Connect.");notify("Bluetooth Audio is ready and idle. Open the home-screen app, then press Connect. Web controls: http://127.0.0.1:8097/ (or your PS4 IP on port 8097).");
  init_lock(&a);start_sender(&a);
  a.update.map=a.map;a.update.unmap=a.unmap;a.update.sleep=a.sleep;a.update.clock=a.clock;
  {u64 t0=a.clock();
@@ -1862,6 +2507,7 @@ void*bta_worker(void*arg){
    a.poll_at=(a.bt<0&&!a.wanted&&!a.scanning)?a.list_at:now+50000;
   }
   if(network_ready){network_tick(&a,now);if(a.quit)break;}
+  st_tick(&a,now);
   if(beat){
    a.level=0;a.heartbeat=now+1000000;
    u32 sh=((u32)a.streaming<<24)|((u32)a.wanted<<20)|((u32)a.preset<<16)|((u32)a.volume<<8)|((u32)a.phase<<4)|((u32)a.tv<<2)|((u32)a.joint<<1)|(u32)(a.muted==1);
@@ -1874,8 +2520,20 @@ void*bta_worker(void*arg){
     a.status_file_at=now+(a.streaming?5000000ULL:1000000ULL);
    }
    if(exists(BTA_STOP)){if(wlog_begin(&a,now,"stop_sentinel")){wlog_raw(&a,"detected");wlog_end(&a,1);}break;}
-   int tv=exists(TV_ON),nw=exists(NO_WIDEN);
+   int tv=exists(TV_ON),nw=exists(NO_WIDEN),opt=exists(DIAG_OPT_OUT_PATH)?1:0;
    a.tv=tv;
+   if(opt!=a.diag_opt_out){a.diag_opt_out=opt;diag_set_opt_out(&a.diag,opt);}
+   if(a.streaming&&a.silence_min>0&&a.silence_since_us&&now>=a.test_until&&
+      now>=a.silence_since_us&&(now-a.silence_since_us)>=(u64)a.silence_min*60000000ULL){
+    int sm=a.silence_min;
+    if(wlog_begin(&a,now,"silence_disconnect")){wlog_raw(&a,"min=");wlog_dec(&a,sm);wlog_end(&a,1);}
+    a.wanted=0;end_scan(&a);stop_audio(&a);drop_link(&a);reset_audio_retries(&a,1);
+    closefd(a.bt);a.bt=-1;a.dropped=a.failed=a.announced=a.session=0;a.attempts=0;a.silence_since_us=0;
+    char msg[128],num[8];struct writer mw={msg,0,sizeof(msg)};
+    append(&mw,"Disconnected after ");struct writer nw_w={num,0,sizeof(num)};number(&nw_w,sm);
+    append(&mw,num);append(&mw," min of silence. TV sound restored.");
+    message(&a,msg);notify(msg);
+   }
    if(nw!=a.no_widen){a.no_widen=nw;if(wlog_begin(&a,now,"no_widen_changed")){wlog_raw(&a,"no_widen=");wlog_dec(&a,nw);wlog_end(&a,1);}}
    {int de=__atomic_load_n(&a.diag.last_err_stage,__ATOMIC_RELAXED);
     int dc=__atomic_load_n(&a.diag.last_http_code,__ATOMIC_RELAXED);

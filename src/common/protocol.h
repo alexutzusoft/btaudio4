@@ -4,18 +4,49 @@
 #define BT_NATIVE_MAGIC 0x32415442u
 struct bt_device { unsigned long address; unsigned cod,services,flags,reserved; char name[96]; };
 struct bt_devices { unsigned count,reserved; struct bt_device items[BT_DEVICE_LIMIT]; };
-/* What the headphone link is really doing. A UI must show this, not guess it
+/* What the Bluetooth audio link is really doing. A UI must show this, not guess it
  * from "selected" or "wanted": a selected device may be offline or retrying. */
 #define BT_LINK_IDLE 0       /* nothing requested */
 #define BT_LINK_CONNECTING 1 /* attempt in progress */
-#define BT_LINK_STREAMING 2  /* audio is flowing to the headphones */
+#define BT_LINK_STREAMING 2  /* audio is flowing to the device */
 #define BT_LINK_LOST 3       /* was streaming, link dropped, reconnecting */
 #define BT_LINK_FAILED 4     /* last attempt failed, waiting to retry */
-#define BT_LINK_SEARCHING 5  /* scanning for the selected headphones */
+#define BT_LINK_SEARCHING 5  /* scanning for the selected device */
 #define BTA_PRESET_LOW_LATENCY 0
 #define BTA_PRESET_BALANCED    1
 #define BTA_PRESET_STABILITY   2
 #define BTA_PRESET_COUNT       3
+#define BTA_SEC_OFF            0
+#define BTA_SEC_PIN            1
+#define BTA_SEC_LOCAL_ONLY     2
+#define BTA_SEC_COUNT          3
+#define BTA_EQ_MIN_DB          (-12)
+#define BTA_EQ_MAX_DB          12
+#define BTA_BAL_MIN            (-100)
+#define BTA_BAL_MAX            100
+#define BTA_PROFILE_LIMIT      16
+#define BTA_ST_IDLE            0
+#define BTA_ST_RUNNING         1
+#define BTA_ST_DONE            2
+#define BTA_ST_CANCELLED       3
+#define BTA_ST_ERROR           4
+#define BTA_ST_STEP_VOLUME     0
+#define BTA_ST_STEP_EQ_DSP     1
+#define BTA_ST_STEP_AUDIO      2
+#define BTA_ST_STEP_COUNT      3
+#define BTA_STRES_PENDING      0
+#define BTA_STRES_PASS         1
+#define BTA_STRES_FAIL         2
+struct bta_eq_cfg {
+ int bass_db;
+ int mid_db;
+ int treble_db;
+ int balance;
+ unsigned char bass_boost;
+ unsigned char night_mode;
+ unsigned char mono;
+ unsigned char pad;
+};
 struct bt_native { unsigned magic,version; int streaming,wanted,tv,muted,scanning,count,pin_pending,volume; unsigned long selected; char message[128]; struct bt_device devices[BT_DEVICE_LIMIT];
  /* Appended fields (service 2.5+). Apps built before them read only the prefix
   * and ignore the rest; apps built with them must tolerate a shorter reply. */
@@ -26,9 +57,25 @@ struct bt_native { unsigned magic,version; int streaming,wanted,tv,muted,scannin
  int quiet_ms;      /* while streaming: ms since a packet was last sent */
  int test;          /* test tone playing */
  int connect_rc,audio_rc; /* last driver results; 0 = fine */
- int volume_synced;       /* 1 when synced with headphone AVRCP hardware volume */
+ int volume_synced;       /* 1 when synced with device AVRCP hardware volume */
  int preset;              /* BTA_PRESET_* */
  int bitpool;             /* active SBC bitpool */
+ /* Appended DSP, privacy, security & power fields. */
+ int eq_bass, eq_mid, eq_treble, balance;
+ int bass_boost, night_mode, mono;
+ int diag_opt_out;        /* 1 when diagnostic uploads are disabled */
+ int sec_mode;            /* BTA_SEC_* */
+ int sec_pin_set;         /* 1 when a LAN PIN is configured */
+ int silence_min;         /* 0, 5, 15, 30, 60 */
+ int silence_rem_s;       /* remaining seconds before silence auto-disconnect */
+ /* Appended interactive self-test fields. */
+ int st_state;            /* BTA_ST_* */
+ int st_step;             /* BTA_ST_STEP_* */
+ int st_sub;              /* active sub-stage index */
+ int st_sub_count;        /* total sub-stages in active step */
+ int st_res[BTA_ST_STEP_COUNT]; /* BTA_STRES_* */
+ int meter_l, meter_r;    /* recent stereo peak, 0..100 */
+ char st_label[48];       /* short text for active sub-stage */
 };
 static inline int bt_is_audio(const struct bt_device*d){return (d->services&8)||(((d->cod>>8)&31)==4&&!(d->services&0x40));}
 #define BT_CONN_SNAP_LIMIT 8

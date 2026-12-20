@@ -10,6 +10,7 @@
 #define DIAG_URL_PATH_A "/data/bta_audio/diag_url"
 #define DIAG_URL_PATH_B "/data/bta_audio/diag_url.txt"
 #define DIAG_CLIENT_ID_PATH "/data/bta_audio/client_id"
+#define DIAG_OPT_OUT_PATH "/data/bta_audio/diag_opt_out"
 
 struct diag_reporter {
  u8 *ring;
@@ -27,6 +28,7 @@ struct diag_reporter {
  int alive;
  int exited;
  int streaming;
+ int opt_out;
  u64 stop_deadline;
  void *thread;
  int (*sleep)(unsigned);
@@ -53,6 +55,7 @@ void diag_init(struct diag_reporter *d,
 
 void diag_push(struct diag_reporter *d, const char *data, u32 len);
 void diag_push_ex(struct diag_reporter *d, const char *data, u32 len, int urgent);
+void diag_set_opt_out(struct diag_reporter *d, int opt_out);
 void diag_stop(struct diag_reporter *d);
 
 #endif

@@ -20,12 +20,171 @@
 #define HINT_H 64
 #define UI_OFFLINE 6
 
-#define BG      0x09090b
-#define PANEL   0x111113
-#define BORDER  0x222226
-#define TRACK   0x3f3f46
-#define TEXT    0xfafafa
-#define MUTED   0xa4a4ab
+enum {
+ THEME_CHRISTMAS = 0,
+ THEME_CLASSIC,
+ THEME_MINT,
+ THEME_OCEAN,
+ THEME_SUNSET,
+ THEME_LAVENDER,
+ THEME_COUNT
+};
+
+struct ui_theme {
+ const char *name;
+ uint32_t bg;
+ uint32_t panel;
+ uint32_t panel_alt;
+ uint32_t border;
+ uint32_t track;
+ uint32_t text;
+ uint32_t muted;
+ uint32_t accent;
+ uint32_t accent_ink;
+ uint32_t accent_soft;
+ uint32_t ok;
+ uint32_t warn;
+ uint32_t bad;
+ int snow;
+};
+
+static const struct ui_theme THEMES[THEME_COUNT] = {
+ [THEME_CHRISTMAS] = {
+  "Christmas",
+  0x0a0d0c, 0x111614, 0x18201c, 0x222c27, 0x34423b,
+  0xfafbfa, 0x9aa8a1,
+  0xcf3848, 0xffffff, 0xdcb872,
+  0x52c78e, 0xdcb872, 0xe55d69,
+  1
+ },
+ [THEME_CLASSIC] = {
+  "Classic",
+  0x09090b, 0x111113, 0x222226, 0x222226, 0x3f3f46,
+  0xfafafa, 0xa4a4ab,
+  0xfafafa, 0x09090b, 0xe4e4e7,
+  0xfafafa, 0xa4a4ab, 0xa4a4ab,
+  0
+ },
+ [THEME_MINT] = {
+  "Mint",
+  0x10151e, 0x17202d, 0x1f2b3c, 0x29374b, 0x40546e,
+  0xf2f6fc, 0x9eb0c7,
+  0x85e4c0, 0x0b2c22, 0x7cc4ff,
+  0x85e4c0, 0xf5cc7a, 0xf28694,
+  0
+ },
+ [THEME_OCEAN] = {
+  "Ocean",
+  0x090f1c, 0x10192b, 0x17243d, 0x213250, 0x354d75,
+  0xf1f6fd, 0x93a8c8,
+  0x38bdf8, 0x062033, 0x2dd4bf,
+  0x34d399, 0xfbbf24, 0xfb7185,
+  0
+ },
+ [THEME_SUNSET] = {
+  "Sunset",
+  0x140f12, 0x1d161a, 0x2a2025, 0x382830, 0x553d49,
+  0xfbf6f4, 0xbca4ad,
+  0xf97362, 0x290c08, 0xf5b951,
+  0x4ade80, 0xf5b951, 0xfb7185,
+  0
+ },
+ [THEME_LAVENDER] = {
+  "Lavender",
+  0x0e0e18, 0x161626, 0x202036, 0x2b2b46, 0x43436b,
+  0xf5f4fc, 0xa4a2c4,
+  0xa78bfa, 0x160f30, 0x60a5fa,
+  0x34d399, 0xfbbf24, 0xfb7185,
+  0
+ }
+};
+
+#define BTA_SETTINGS_MAGIC 0x31545342u
+#define BTA_SETTINGS_VER   1u
+struct bta_settings {
+ uint32_t magic;
+ uint32_t version;
+ int32_t theme;
+ int32_t vol_step;
+ int32_t animations;
+};
+
+enum {
+ SET_TAB_GENERAL = 0,
+ SET_TAB_EQ,
+ SET_TAB_DEVICES,
+ SET_TAB_PRIVACY,
+ SET_TAB_COUNT
+};
+
+#define SETTINGS_ITEM_COUNT 7
+enum {
+ SET_THEME = 0,
+ SET_VOL_STEP,
+ SET_ANIMATIONS,
+ SET_PRESET,
+ SET_TV,
+ SET_JOINT,
+ SET_TEST
+};
+
+#define EQ_ITEM_COUNT 8
+enum {
+ EQ_BASS = 0,
+ EQ_MID,
+ EQ_TREBLE,
+ EQ_BALANCE,
+ EQ_BASS_BOOST,
+ EQ_NIGHT,
+ EQ_MONO,
+ EQ_RESET
+};
+
+#define PRIV_ITEM_COUNT 4
+enum {
+ PRIV_SILENCE = 0,
+ PRIV_DIAG,
+ PRIV_SEC_MODE,
+ PRIV_SEC_PIN
+};
+
+struct ui_profile {
+ char address[16];
+ char name[96];
+ int volume;
+ int preset;
+ int joint;
+ int eq_bass, eq_mid, eq_treble, balance;
+ int bass_boost, night_mode, mono;
+};
+
+static int cfg_theme = THEME_CHRISTMAS;
+static int cfg_vol_step = 5;
+static int cfg_animations = 1;
+static int settings_open, settings_tab, settings_focus, joint_known, joint_enabled;
+static int profiles_count, profiles_focus, profiles_top;
+static struct ui_profile profiles_list[BTA_PROFILE_LIMIT];
+static int ui_diag_opt_out, sec_pin_modal;
+static const struct ui_theme *g_theme = &THEMES[THEME_CHRISTMAS];
+
+static void sync_theme(void){
+ if(cfg_theme<0||cfg_theme>=THEME_COUNT)cfg_theme=THEME_CHRISTMAS;
+ g_theme=&THEMES[cfg_theme];
+}
+
+#define BG          (g_theme->bg)
+#define PANEL       (g_theme->panel)
+#define PANEL_ALT   (g_theme->panel_alt)
+#define BORDER      (g_theme->border)
+#define TRACK       (g_theme->track)
+#define TEXT        (g_theme->text)
+#define MUTED       (g_theme->muted)
+#define ACCENT      (g_theme->accent)
+#define ACCENT_INK  (g_theme->accent_ink)
+#define ACCENT_SOFT (g_theme->accent_soft)
+#define COL_OK      (g_theme->ok)
+#define COL_WARN    (g_theme->warn)
+#define COL_BAD     (g_theme->bad)
 
 /* Portable button masks matching OrbisPadButton bits (no console header needed). */
 #define UI_BTN_OPTIONS  0x0008u
@@ -60,7 +219,7 @@ static uint32_t row_tmp[WIDTH];
 static uint32_t col_tmp[HEIGHT];
 
 static struct bt_native state;
-static int online,ext_ok,focus,top,meter_s,upd_state,upd_has_pkg,dl_state;
+static int online,ext_ok,focus,top,meter_s,meter_l_s,meter_r_s,upd_state,upd_has_pkg,dl_state;
 static uint64_t g_now,testing_until,notice_until,dl_bytes,dl_total;
 static char notice[160],upd_latest[64],dl_pkg_name[128],dl_err[160],client_uid[16];
 static unsigned g_held;
@@ -139,7 +298,8 @@ static void icon(int id,int x,int y,uint32_t rgb,unsigned scale){
 }
 static void icon_c(int id,int cx,int cy,uint32_t rgb,unsigned scale){icon(id,cx-ICONS[id].w/2,cy-ICONS[id].h/2,rgb,scale);}
 static void logo(int x,int y){
- for(int j=0;j<LOGO_H;j++)for(int i=0;i<LOGO_W;i++){unsigned p=logo_argb[j*LOGO_W+i];unsigned a=p>>24;if(a)blend(x+i,y+j,p&0xffffff,a);}
+ uint32_t tint=ACCENT;
+ for(int j=0;j<LOGO_H;j++)for(int i=0;i<LOGO_W;i++){unsigned p=logo_argb[j*LOGO_W+i];unsigned a=p>>24;if(a)blend(x+i,y+j,tint,a);}
 }
 
 /* ---- off-screen blur & compositing helpers ---- */
@@ -215,7 +375,7 @@ static void box_blur_rect(uint32_t*buf,int stride,int x0,int y0,int x1,int y1,in
 
 /* Continuous fractional blur on premultiplied ARGB within [x0..x1, y0..y1). */
 static void apply_blur_f(uint32_t*buf,uint32_t*tmp,int stride,int x0,int y0,int x1,int y1,float bf){
- if(bf<=0.02f)return;
+ if(!cfg_animations||bf<=0.02f)return;
  int r_lo=(int)bf;
  unsigned frac=(unsigned)((bf-(float)r_lo)*255.0f+0.5f);
  if(frac<=4){box_blur_rect(buf,stride,x0,y0,x1,y1,r_lo,0);return;}
@@ -305,6 +465,26 @@ static void composite_scaled(uint32_t*dst,int dst_stride,int dst_w,int dst_h,
 /* Downsample back 2x2, blur twice, dim to 50/255 (same dim as dim_frame(205)), and blend by alpha. */
 static void blur_dim_backdrop(unsigned alpha){
  if(!alpha)return;
+ if(!cfg_animations){
+  unsigned dim=50u,ia=255u-alpha;
+  for(int y=0;y<HEIGHT;y++){
+   uint32_t*row=back+y*WIDTH;
+   for(int x=0;x<WIDTH;x++){
+    uint32_t v=row[x];
+    unsigned br=(((v>>16)&255)*dim+127)/255;
+    unsigned bg=(((v>>8)&255)*dim+127)/255;
+    unsigned bb=((v&255)*dim+127)/255;
+    if(alpha>=255)row[x]=0xff000000u|(br<<16)|(bg<<8)|bb;
+    else{
+     unsigned r=(br*alpha+((v>>16)&255)*ia+127)/255;
+     unsigned g=(bg*alpha+((v>>8)&255)*ia+127)/255;
+     unsigned b=(bb*alpha+(v&255)*ia+127)/255;
+     row[x]=0xff000000u|(r<<16)|(g<<8)|b;
+    }
+   }
+  }
+  return;
+ }
  for(int y=0;y<HH;y++){
   const uint32_t*r0=back+(2*y)*WIDTH,*r1=r0+WIDTH;
   uint32_t*dst=half_a+y*HW;
@@ -520,7 +700,7 @@ static void anim_tick_holds(uint64_t dt_us){
  }
 }
 static float hold_val(unsigned mask,int allow){
- if(!allow||!mask)return 0.0f;
+ if(!cfg_animations||!allow||!mask)return 0.0f;
  float m=0.0f;
  for(int i=0;i<24;i++)if((mask&(1u<<i))&&g_anim.btn_hold[i]>m)m=g_anim.btn_hold[i];
  return m;
@@ -594,11 +774,11 @@ static int button_raw(int right,int y,const char*label,int glyph,const char*key,
  int gw=glyph>=0?ICONS[glyph].w:0;
  int w=28+text_w(F_SMALLB,label)+(kw?kw+8:0)+(gw?gw+8:0);
  int x=right-w,pen=x+14;
- uint32_t ink=primary?BG:TEXT;
- if(primary)rrect(x,y,w,42,7,TEXT);
+ uint32_t ink=primary?ACCENT_INK:TEXT;
+ if(primary)rrect(x,y,w,42,7,ACCENT);
  else outlined_rect(x,y,w,42,7,TRACK,PANEL);
  if(kw){
-  draw_hint_key(pen,y+11,kw,20,4,ink,primary?TEXT:PANEL,5,14,key,ink,hold);
+  draw_hint_key(pen,y+11,kw,20,4,ink,primary?ACCENT:PANEL,5,14,key,ink,hold);
   pen+=kw+8;
  }
  if(gw){
@@ -722,7 +902,7 @@ static void paint_slot_desc(const struct slot_desc*d,unsigned alpha,float trans_
  composite_rect(back,WIDTH,layer,WIDTH,bx0,by0,bx1,by1,alpha);
 }
 static void draw_slot(struct ui_slot*s,const struct slot_desc*target,int allow_hold){
- if(!g_anim.init){
+ if(!g_anim.init||!cfg_animations){
   s->cur=*target;s->active=0;s->has_prev=0;
  }else if(slot_desc_diff(&s->cur,target)){
   float p=s->active?(float)(g_now-s->t0)/(float)ANIM_STATE_US:1.0f;
@@ -765,6 +945,29 @@ static void paragraph(int f,int x,int y,int width,int line_height,const char*msg
 static int device_icon(const struct bt_device*d){
  /* Bluetooth Class of Device: audio/video major class, loudspeaker minor class. */
  return d&&(d->cod&0x1ffc)==0x0414?I_LOUDSPEAKER:I_ROWHP;
+}
+
+/* Subtle falling snow for the Christmas theme (drawn behind cards so text stays crisp). */
+static void draw_snow(uint64_t now_ms){
+ if(!g_theme->snow||!cfg_animations)return;
+ static const struct{uint16_t x0,y0,speed,drift,amp,r,alpha;}FLAKES[]={
+  {34,36,15,10,12,2,82},{64,196,11,8,9,1,58},{42,410,13,9,10,2,72},
+  {56,620,10,11,8,1,54},{188,108,12,8,10,1,46},{342,44,14,10,12,2,62},
+  {512,96,11,9,9,1,44},{688,28,13,12,10,1,50},{846,104,12,8,11,1,46},
+  {994,52,15,10,12,2,60},{1226,154,13,9,10,2,76},{1246,356,11,11,9,1,56},
+  {1220,548,14,8,11,2,70},{226,650,12,9,10,2,58},{462,672,10,11,9,1,48},
+  {710,256,11,10,4,1,54},{711,458,10,9,4,1,46},{784,658,13,10,11,2,60},
+  {1048,668,11,8,10,1,50},{1242,684,12,10,8,1,52}
+ };
+ static const int8_t WAVE[16]={0,39,71,92,100,92,71,39,0,-39,-71,-92,-100,-92,-71,-39};
+ for(size_t i=0;i<sizeof(FLAKES)/sizeof(FLAKES[0]);i++){
+  int y=(int)(((uint64_t)FLAKES[i].y0+(now_ms*(uint64_t)FLAKES[i].speed)/1000ULL)%(HEIGHT+20))-10;
+  unsigned phase=(unsigned)(((now_ms*(uint64_t)FLAKES[i].drift)/500ULL+i*3u)&15u);
+  int x=(int)FLAKES[i].x0+(WAVE[phase]*(int)FLAKES[i].amp)/100;
+  if(x<-4)x+=WIDTH+8;
+  if(x>=WIDTH+4)x-=WIDTH+8;
+  disc(x,y,FLAKES[i].r,0xf4f7f8,FLAKES[i].alpha);
+ }
 }
 
 static void draw_header(int allow_hold){
@@ -822,30 +1025,31 @@ static void draw_playback(int l,const struct bt_device*target,int pinmode,uint64
  else snprintf(name,sizeof(name),"%s",l==UI_OFFLINE?"Service offline":"None");
 
  outlined_rect(86,128,615,410,15,BORDER,PANEL);
- outlined_rect(117,152,84,84,13,TRACK,BORDER);
+ outlined_rect(117,152,84,84,13,TRACK,PANEL_ALT);
  int glyph=device_icon(target)==I_LOUDSPEAKER?I_HERO_SPEAKER:I_HERO;
- icon_c(glyph,159,194,target?TEXT:MUTED,255);
+ icon_c(glyph,159,194,playing?ACCENT:(target?TEXT:MUTED),255);
  text(F_KICKER,222,178,caption,MUTED);
  int name_width=448;
  if(l!=UI_OFFLINE){
+  uint32_t st_col=playing?COL_OK:((l==BT_LINK_CONNECTING||l==BT_LINK_SEARCHING)?COL_WARN:((l==BT_LINK_LOST||l==BT_LINK_FAILED)?COL_BAD:MUTED));
   int status_x=670-text_w(F_BODY,status);
   name_width=status_x-222-27;
-  text(F_BODY,status_x,201,status,MUTED);
+  text(F_BODY,status_x,201,status,playing||l==BT_LINK_LOST||l==BT_LINK_FAILED?st_col:MUTED);
   if(l==BT_LINK_CONNECTING||l==BT_LINK_SEARCHING)
-   spinner(status_x-13,195,6,MUTED,now,8,1);
+   spinner(status_x-13,195,6,COL_WARN,now,8,1);
   else
-   disc(status_x-12,195,3,playing?TEXT:MUTED,255);
+   disc(status_x-12,195,3,st_col,255);
   if(playing&&ext_ok&&meter_s>0){
    int level=meter_s>100?100:meter_s;
    rrect(status_x,214,670-status_x,3,1,TRACK);
-   fill(status_x,214,(670-status_x)*level/100,3,MUTED);
+   fill(status_x,214,(670-status_x)*level/100,3,COL_OK);
   }
  }
  text_fit(F_TITLE,222,221,name,TEXT,name_width);
  fill(117,252,553,1,BORDER);
- text(F_LABEL,117,285,"Headphone volume",TEXT);
- int volume=state.volume<0?0:state.volume>100?100:state.volume;
- if(!g_anim.init||!g_anim.vol_valid){
+ text(F_LABEL,117,285,"Output volume",TEXT);
+ int volume=state.volume<0?0:state.volume>150?150:state.volume;
+ if(!g_anim.init||!cfg_animations||!g_anim.vol_valid){
   g_anim.vol_valid=1;
   g_anim.vol_cur=g_anim.vol_start=(float)volume;
   g_anim.vol_target=volume;
@@ -867,22 +1071,27 @@ static void draw_playback(int l,const struct bt_device*target,int pinmode,uint64
   else g_anim.vol_glow=clampf(g_anim.vol_glow-dn,want_glow,1.0f);
  }
  snprintf(buf,sizeof(buf),"%d%%",volume);
- text_r(F_NAME,670,285,buf,TEXT);
+ text_r(F_NAME,670,285,buf,volume>100?ACCENT_SOFT:TEXT);
  rrect(117,303,553,6,3,TRACK);
- int thumb=117+(int)((553.0f*g_anim.vol_cur)/100.0f+0.5f);
- rrect(117,303,thumb-117,6,3,TEXT);
+ int tick_x=117+(int)((553.0f*100.0f)/150.0f+0.5f);
+ fill(tick_x-1,299,2,14,volume>100?ACCENT_SOFT:MUTED);
+ int thumb=117+(int)((553.0f*g_anim.vol_cur)/150.0f+0.5f);
+ uint32_t bar_col=volume>100?ACCENT_SOFT:ACCENT;
+ rrect(117,303,thumb-117,6,3,bar_col);
  if(g_anim.vol_glow>0.01f){
   float ge=g_anim.vol_glow*(2.0f-g_anim.vol_glow);
-  unsigned halo_a=(unsigned)(52.0f*ge+0.5f);
+  unsigned halo_a=(unsigned)(64.0f*ge+0.5f);
   int halo_r=10+(int)(3.0f*ge+0.5f);
   int thumb_r=7+(int)(2.0f*ge+0.5f);
-  if(halo_a)disc(thumb,306,halo_r,TEXT,halo_a);
-  disc(thumb,306,thumb_r,TEXT,255);
+  if(halo_a)disc(thumb,306,halo_r,bar_col,halo_a);
+  disc(thumb,306,thumb_r,bar_col,255);
  }else{
-  disc(thumb,306,7,TEXT,255);
+  disc(thumb,306,7,bar_col,255);
  }
  if(playing&&ext_ok)
-  text(F_BODY,117,335,state.volume_synced?"Synced with headphones":"Software volume",MUTED);
+  text(F_BODY,117,335,volume>100?(state.volume_synced?"Synced with device (boosted)":"Software volume (boosted)"):(state.volume_synced?"Synced with device":"Software volume"),MUTED);
+ else if(volume>100)
+  text(F_BODY,117,335,"Volume boost active",MUTED);
 
  const char*notice_text=NULL;
  if(notice[0]&&g_now<notice_until)notice_text=notice;
@@ -897,7 +1106,7 @@ static void draw_playback(int l,const struct bt_device*target,int pinmode,uint64
    notice_text=buf;
   }
  }else if(playing&&ext_ok&&state.quiet_ms>4000&&!testing)
-  notice_text="Waiting for game audio. Play something or press Options to test.";
+  notice_text="Waiting for game audio. Play something or open Settings to test.";
  if(notice_text)paragraph(F_SMALL,117,364,553,18,notice_text,MUTED);
 
  fill(117,398,553,1,BORDER);
@@ -920,8 +1129,8 @@ static void draw_devices(int l,int n,int pinmode,uint64_t now,int allow_hold){
  outlined_rect(721,128,473,410,15,BORDER,PANEL);
  text(F_SECTION,748,181,"Devices",TEXT);
  if(state.scanning){
-  text_r(F_SMALL,1151,180,"Scanning",MUTED);
-  spinner(1162,175,6,MUTED,now,8,1);
+  text_r(F_SMALL,1151,180,"Scanning",COL_WARN);
+  spinner(1162,175,6,COL_WARN,now,8,1);
  }else if(n>5){
   char range[32];
   snprintf(range,sizeof(range),"%d-%d of %d",top+1,top+5<n?top+5:n,n);
@@ -938,7 +1147,7 @@ static void draw_devices(int l,int n,int pinmode,uint64_t now,int allow_hold){
   int h=n>3?44:66;
   int y0=n>3?199:207;
   int ty=y0+(focus-top)*step,th=h;
-  if(!g_anim.init||!g_anim.sel_valid){
+  if(!g_anim.init||!cfg_animations||!g_anim.sel_valid){
    g_anim.sel_valid=1;
    g_anim.sel_cur_y=g_anim.sel_start_y=(float)ty;
    g_anim.sel_cur_h=g_anim.sel_start_h=(float)th;
@@ -957,7 +1166,7 @@ static void draw_devices(int l,int n,int pinmode,uint64_t now,int allow_hold){
    g_anim.sel_cur_h=g_anim.sel_start_h+((float)g_anim.sel_target_h-g_anim.sel_start_h)*e;
   }
   clip(721,195,1194,446);
-  outlined_rect(745,(int)(g_anim.sel_cur_y+0.5f),425,(int)(g_anim.sel_cur_h+0.5f),8,MUTED,BORDER);
+  outlined_rect(745,(int)(g_anim.sel_cur_y+0.5f),425,(int)(g_anim.sel_cur_h+0.5f),8,ACCENT,PANEL_ALT);
   clip(0,0,WIDTH,HEIGHT);
 
   for(int i=top;i<n&&i<top+5;i++){
@@ -966,13 +1175,13 @@ static void draw_devices(int l,int n,int pinmode,uint64_t now,int allow_hold){
    int y=y0+(i-top)*step,cy=y+h/2;
    char name[TBUF];
    dev_name(d,name,sizeof(name));
-   icon_c(device_icon(d),770,cy,selected?TEXT:MUTED,255);
+   icon_c(device_icon(d),770,cy,selected?ACCENT:MUTED,255);
    text_fit(F_NAME,793,cy+7,name,TEXT,330);
    if(current){
-    if(l==BT_LINK_STREAMING)icon_c(I_CHECK,1145,cy,TEXT,255);
+    if(l==BT_LINK_STREAMING)icon_c(I_CHECK,1145,cy,COL_OK,255);
     else if(l==BT_LINK_CONNECTING||l==BT_LINK_SEARCHING||pinmode)
-     spinner(1145,cy,7,MUTED,now,8,1);
-    else icon_c(I_BANG,1145,cy,MUTED,255);
+     spinner(1145,cy,7,COL_WARN,now,8,1);
+    else icon_c(I_BANG,1145,cy,COL_BAD,255);
    }
   }
  }
@@ -1001,15 +1210,59 @@ static void draw_devices(int l,int n,int pinmode,uint64_t now,int allow_hold){
 
 static void draw_shortcuts(int l,int n,int allow_hold){
  fill(86,573,1108,1,BORDER);
+ if(online&&ext_ok&&state.st_state==BTA_ST_RUNNING){
+  int x=86;
+  struct slot_desc pass_d=make_sc_desc(1,x,592,"Works",I_BCROSS,NULL,NULL,COL_OK,UI_BTN_CROSS,0);
+  draw_slot(&g_anim.sc_vol,&pass_d,allow_hold);
+  x+=shortcut_w("Works",I_BCROSS,NULL,NULL)+26;
+
+  struct slot_desc fail_d=make_sc_desc(1,x,592,"Broken",I_BSQUARE,NULL,NULL,COL_BAD,UI_BTN_SQUARE,0);
+  draw_slot(&g_anim.sc_test,&fail_d,allow_hold);
+  x+=shortcut_w("Broken",I_BSQUARE,NULL,NULL)+26;
+
+  struct slot_desc rep_d=make_sc_desc(1,x,592,"Replay",I_BTRI,NULL,NULL,MUTED,UI_BTN_TRIANGLE,0);
+  draw_slot(&g_anim.sc_tri,&rep_d,allow_hold);
+
+  int cancel_x=1194-shortcut_w("Cancel",I_BCIRCLE,NULL,NULL);
+  struct slot_desc cancel_d=make_sc_desc(1,cancel_x,592,"Cancel",I_BCIRCLE,NULL,NULL,MUTED,UI_BTN_CIRCLE,0);
+  draw_slot(&g_anim.sc_close,&cancel_d,allow_hold);
+  return;
+ }
+ if(settings_open){
+  int x=86;
+  struct slot_desc tab_d=make_sc_desc(1,x,592,"Tab",-1,"L1","R1",MUTED,UI_BTN_L1,UI_BTN_R1);
+  draw_slot(&g_anim.sc_vol,&tab_d,allow_hold);
+  x+=shortcut_w("Tab",-1,"L1","R1")+22;
+
+  struct slot_desc nav_d=make_sc_desc(1,x,592,"Move",I_BUPDOWN,NULL,NULL,MUTED,UI_BTN_UP|UI_BTN_DOWN,0);
+  draw_slot(&g_anim.sc_test,&nav_d,allow_hold);
+  x+=shortcut_w("Move",I_BUPDOWN,NULL,NULL)+22;
+
+  const char*act_lbl=(settings_tab==SET_TAB_DEVICES)?"Connect":((settings_tab==SET_TAB_PRIVACY&&settings_focus==PRIV_SEC_PIN)?"Set PIN":"Change");
+  struct slot_desc sel_d=make_sc_desc(1,x,592,act_lbl,I_BCROSS,NULL,NULL,MUTED,UI_BTN_CROSS,0);
+  draw_slot(&g_anim.sc_tri,&sel_d,allow_hold);
+  x+=shortcut_w(act_lbl,I_BCROSS,NULL,NULL)+22;
+
+  const char*tri_lbl=NULL;
+  if(settings_tab==SET_TAB_DEVICES&&profiles_count>0)tri_lbl="Forget";
+  else if(settings_tab==SET_TAB_PRIVACY&&settings_focus==PRIV_SEC_PIN&&ext_ok&&state.sec_pin_set)tri_lbl="Clear PIN";
+  struct slot_desc tri_d=make_sc_desc(tri_lbl!=NULL,x,592,tri_lbl,I_BTRI,NULL,NULL,MUTED,UI_BTN_TRIANGLE,0);
+  draw_slot(&g_anim.sc_pwr,&tri_d,allow_hold);
+
+  int back_x=1194-text_w(F_SMALL,"Back")-22;
+  struct slot_desc back_d=make_sc_desc(1,back_x,592,"Back",I_BCIRCLE,NULL,NULL,MUTED,UI_BTN_CIRCLE,0);
+  draw_slot(&g_anim.sc_close,&back_d,allow_hold);
+  return;
+ }
+
  int x=86;
  struct slot_desc vol_d=make_sc_desc(1,x,592,"Volume",-1,"L1","R1",MUTED,UI_BTN_L1,UI_BTN_R1);
  draw_slot(&g_anim.sc_vol,&vol_d,allow_hold);
  x+=shortcut_w("Volume",-1,"L1","R1")+26;
 
- int show_test=(l==BT_LINK_STREAMING);
- struct slot_desc test_d=make_sc_desc(show_test,x,592,"Test sound",-1,"OPTIONS",NULL,MUTED,UI_BTN_OPTIONS,0);
- draw_slot(&g_anim.sc_test,&test_d,allow_hold);
- if(show_test)x+=shortcut_w("Test sound",-1,"OPTIONS",NULL)+26;
+ struct slot_desc opt_d=make_sc_desc(1,x,592,"Settings",-1,"OPTIONS",NULL,MUTED,UI_BTN_OPTIONS,0);
+ draw_slot(&g_anim.sc_test,&opt_d,allow_hold);
+ x+=shortcut_w("Settings",-1,"OPTIONS",NULL)+26;
 
  const char*tri_lbl=NULL;
  if(l==BT_LINK_IDLE&&n>0)tri_lbl="Scan";
@@ -1028,6 +1281,273 @@ static void draw_shortcuts(int l,int n,int allow_hold){
  draw_slot(&g_anim.sc_close,&close_d,allow_hold);
 }
 
+static void draw_settings_row(int idx,int x,int y,int w,int h,const char*label,const char*value,uint32_t val_col,int arrows,int dim){
+ int active=(settings_focus==idx);
+ if(active)outlined_rect(x,y,w,h,10,ACCENT,PANEL_ALT);
+ else outlined_rect(x,y,w,h,10,BORDER,PANEL);
+ text(F_NAME,x+18,y+h/2+6,label,dim?MUTED:TEXT);
+ int rx=x+w-18;
+ if(arrows&&!dim){
+  text_r(F_SMALL,rx,y+h/2+5,">",active?ACCENT:MUTED);
+  rx-=text_w(F_SMALL,">")+10;
+  text_r(F_SMALLB,rx,y+h/2+5,value,val_col);
+  rx-=text_w(F_SMALLB,value)+10;
+  text_r(F_SMALL,rx,y+h/2+5,"<",active?ACCENT:MUTED);
+ }else{
+  text_r(F_SMALLB,rx,y+h/2+5,value,dim?MUTED:val_col);
+ }
+}
+
+static void draw_settings_tabs(void){
+ static const char*const names[SET_TAB_COUNT]={"General","EQ & Sound","Devices","Privacy & Power"};
+ int x=86,y=114,h=38;
+ for(int i=0;i<SET_TAB_COUNT;i++){
+  int w=text_w(F_SMALLB,names[i])+36;
+  int act=(settings_tab==i);
+  outlined_rect(x,y,w,h,19,act?ACCENT:BORDER,act?ACCENT:PANEL);
+  text(F_SMALLB,x+18,y+24,names[i],act?ACCENT_INK:MUTED);
+  x+=w+10;
+ }
+ text_r(F_SMALL,1194,y+24,"L1 / R1 to switch tab",MUTED);
+}
+
+static void draw_settings_general(int l){
+ static const char*const preset_names[]={"Low latency","Balanced","High stability"};
+ int is_online=(l!=UI_OFFLINE);
+ int testing=(ext_ok&&state.test)||g_now<testing_until;
+ int pre=(ext_ok&&state.preset>=0&&state.preset<BTA_PRESET_COUNT)?state.preset:BTA_PRESET_BALANCED;
+ char buf[64];
+
+ /* Left card: Appearance & App */
+ outlined_rect(86,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,114,206,"Appearance",TEXT);
+ text_r(F_SMALL,600,205,"Saved locally",MUTED);
+ fill(114,222,486,1,BORDER);
+
+ /* Row 0: Theme selector + live swatch strip */
+ {
+  int active=(settings_focus==SET_THEME);
+  if(active)outlined_rect(110,234,494,90,10,ACCENT,PANEL_ALT);
+  else outlined_rect(110,234,494,90,10,BORDER,PANEL);
+  text(F_NAME,128,264,"Theme",TEXT);
+  int rx=586;
+  text_r(F_SMALL,rx,263,">",active?ACCENT:MUTED);
+  rx-=text_w(F_SMALL,">")+10;
+  text_r(F_SMALLB,rx,263,g_theme->name,ACCENT);
+  rx-=text_w(F_SMALLB,g_theme->name)+10;
+  text_r(F_SMALL,rx,263,"<",active?ACCENT:MUTED);
+
+  int sx=128;
+  for(int i=0;i<THEME_COUNT;i++){
+   int sw=72,sh=28,sy=282;
+   int is_cur=(i==cfg_theme);
+   outlined_rect(sx,sy,sw,sh,7,is_cur?THEMES[i].accent:THEMES[i].track,THEMES[i].bg);
+   if(is_cur)outlined_rect(sx+1,sy+1,sw-2,sh-2,6,THEMES[i].accent,THEMES[i].bg);
+   disc(sx+21,sy+14,6,THEMES[i].accent,255);
+   disc(sx+37,sy+14,4,THEMES[i].accent_soft,255);
+   disc(sx+51,sy+14,4,THEMES[i].ok,255);
+   sx+=sw+6;
+  }
+ }
+
+ snprintf(buf,sizeof(buf),"%d%%",cfg_vol_step);
+ draw_settings_row(SET_VOL_STEP,110,336,494,54,"Volume step",buf,TEXT,1,0);
+ draw_settings_row(SET_ANIMATIONS,110,400,494,54,"Animations & blur",cfg_animations?"On":"Off",cfg_animations?COL_OK:MUTED,1,0);
+
+ fill(114,474,486,1,BORDER);
+ const char*left_hint="Changes apply immediately and save to this PS4.";
+ if(settings_focus==SET_THEME)left_hint="Instant live preview across 6 themes. Christmas adds gentle snow.";
+ else if(settings_focus==SET_VOL_STEP)left_hint="Sets how much L1, R1, Left, and Right change output volume.";
+ else if(settings_focus==SET_ANIMATIONS)left_hint="Turn off for instant transitions, no blur, and paused snow.";
+ paragraph(F_SMALL,114,500,486,19,left_hint,MUTED);
+
+ /* Right card: Audio & Service */
+ outlined_rect(652,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,680,206,"Audio",TEXT);
+ text_r(F_SMALLB,1166,205,is_online?"Service online":"Service offline",is_online?COL_OK:COL_BAD);
+ fill(680,222,486,1,BORDER);
+
+ draw_settings_row(SET_PRESET,676,234,494,50,"Audio mode",is_online?preset_names[pre]:"Unavailable",TEXT,is_online,!is_online);
+ draw_settings_row(SET_TV,676,292,494,50,"TV sound",is_online?(state.tv?"On":"Muted"):"Unavailable",state.tv?COL_OK:MUTED,is_online,!is_online);
+ {
+  const char*jv="Unavailable";uint32_t jc=MUTED;int jdim=1;
+  if(is_online&&state.selected){
+   if(joint_known){jv=joint_enabled?"On":"Off";jc=joint_enabled?COL_OK:COL_WARN;jdim=0;}
+   else{jv="Reading...";jdim=0;}
+  }else if(is_online)jv="No device";
+  draw_settings_row(SET_JOINT,676,350,494,50,"Joint stereo",jv,jc,!jdim&&joint_known,jdim);
+ }
+ {
+  const char*tv_lbl=!is_online?"Unavailable":(testing?"Playing...":"Play test tone");
+  uint32_t tc=!is_online?MUTED:(testing?COL_OK:ACCENT);
+  draw_settings_row(SET_TEST,676,408,494,50,"Test sound",tv_lbl,tc,0,!is_online);
+ }
+
+ fill(680,474,486,1,BORDER);
+ if(notice[0]&&g_now<notice_until){
+  paragraph(F_SMALL,680,500,486,19,notice,COL_WARN);
+ }else{
+  const char*right_hint=is_online?"Press OPTIONS or O anytime to return to playback."
+                                :"Start the audio payload (L2) to change audio settings.";
+  if(settings_focus==SET_PRESET)right_hint="Tunes buffer size and bitrate live without disconnecting.";
+  else if(settings_focus==SET_TV)right_hint="Keeps TV sound on while streaming, or mutes it automatically.";
+  else if(settings_focus==SET_JOINT)right_hint="Saved per device. Turn off only if a device plays silence.";
+  else if(settings_focus==SET_TEST)right_hint="Plays a short test tone on your connected device.";
+  paragraph(F_SMALL,680,500,486,19,right_hint,MUTED);
+ }
+}
+
+static void draw_settings_eq(int l){
+ int is_online=(l!=UI_OFFLINE);
+ char buf[64];
+
+ outlined_rect(86,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,114,206,"3-Band EQ & Balance",TEXT);
+ text_r(F_SMALL,600,205,"Saved per device",MUTED);
+ fill(114,222,486,1,BORDER);
+
+ snprintf(buf,sizeof(buf),"%+d dB",ext_ok?state.eq_bass:0);
+ draw_settings_row(EQ_BASS,110,236,494,50,"Bass (120 Hz)",is_online?buf:"Unavailable",TEXT,is_online,!is_online);
+ snprintf(buf,sizeof(buf),"%+d dB",ext_ok?state.eq_mid:0);
+ draw_settings_row(EQ_MID,110,296,494,50,"Mid (1 kHz)",is_online?buf:"Unavailable",TEXT,is_online,!is_online);
+ snprintf(buf,sizeof(buf),"%+d dB",ext_ok?state.eq_treble:0);
+ draw_settings_row(EQ_TREBLE,110,356,494,50,"Treble (6 kHz)",is_online?buf:"Unavailable",TEXT,is_online,!is_online);
+ if(ext_ok&&state.balance<0)snprintf(buf,sizeof(buf),"L %d%%",-state.balance);
+ else if(ext_ok&&state.balance>0)snprintf(buf,sizeof(buf),"R %d%%",state.balance);
+ else snprintf(buf,sizeof(buf),"Center");
+ draw_settings_row(EQ_BALANCE,110,416,494,50,"L/R Balance",is_online?buf:"Unavailable",TEXT,is_online,!is_online);
+
+ fill(114,484,486,1,BORDER);
+ paragraph(F_SMALL,114,508,486,19,"Left / Right adjusts in 1 dB steps (5% for balance). Peak-limited automatically.",MUTED);
+
+ outlined_rect(652,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,680,206,"Enhancements",TEXT);
+ text_r(F_SMALLB,1166,205,is_online?"Live DSP":"Service offline",is_online?COL_OK:COL_BAD);
+ fill(680,222,486,1,BORDER);
+
+ draw_settings_row(EQ_BASS_BOOST,676,236,494,50,"Bass boost",is_online?(state.bass_boost?"On":"Off"):"Unavailable",state.bass_boost?COL_OK:MUTED,is_online,!is_online);
+ draw_settings_row(EQ_NIGHT,676,296,494,50,"Night mode",is_online?(state.night_mode?"On":"Off"):"Unavailable",state.night_mode?COL_OK:MUTED,is_online,!is_online);
+ draw_settings_row(EQ_MONO,676,356,494,50,"Mono output",is_online?(state.mono?"On":"Off"):"Unavailable",state.mono?COL_OK:MUTED,is_online,!is_online);
+ draw_settings_row(EQ_RESET,676,416,494,50,"Reset EQ",is_online?"Reset all to flat":"Unavailable",ACCENT,0,!is_online);
+
+ fill(680,484,486,1,BORDER);
+ if(notice[0]&&g_now<notice_until){
+  paragraph(F_SMALL,680,508,486,19,notice,COL_WARN);
+ }else{
+  const char*h="All EQ and mode changes apply live and save to the active device profile.";
+  if(settings_focus==EQ_NIGHT)h="Night mode lifts quiet dialogue and softens loud peaks.";
+  else if(settings_focus==EQ_BASS_BOOST)h="Adds an extra +4 dB low shelf boost with peak limiting.";
+  else if(settings_focus==EQ_MONO)h="Sums left and right channels equally to both ears.";
+  paragraph(F_SMALL,680,508,486,19,h,MUTED);
+ }
+}
+
+static void draw_settings_devices(int l){
+ static const char*const pshort[]={"Low","Bal","Stab"};
+ int is_online=(l!=UI_OFFLINE);
+ outlined_rect(86,164,1108,386,15,BORDER,PANEL);
+ text(F_SECTION,114,206,"Saved Device Profiles",TEXT);
+ char cnt[32];snprintf(cnt,sizeof(cnt),"%d saved",profiles_count);
+ text_r(F_SMALL,1166,205,cnt,MUTED);
+ fill(114,222,1052,1,BORDER);
+
+ if(!is_online){
+  paragraph(F_BODY,114,268,1000,22,"Start the audio payload (L2) to view and manage saved device profiles.",MUTED);
+  return;
+ }
+ if(profiles_count<=0){
+  paragraph(F_BODY,114,268,1000,22,"No saved profiles yet. Connect a device from the main screen to create one automatically.",MUTED);
+  return;
+ }
+
+ const int vis=5,row_h=52;
+ if(profiles_focus<0)profiles_focus=0;
+ if(profiles_focus>=profiles_count)profiles_focus=profiles_count-1;
+ if(profiles_focus<profiles_top)profiles_top=profiles_focus;
+ if(profiles_focus>=profiles_top+vis)profiles_top=profiles_focus-vis+1;
+ if(profiles_top<0)profiles_top=0;
+
+ for(int i=0;i<vis&&(profiles_top+i)<profiles_count;i++){
+  int idx=profiles_top+i;
+  const struct ui_profile*p=&profiles_list[idx];
+  int ry=236+i*(row_h+6);
+  int act=(idx==profiles_focus);
+  if(act)outlined_rect(110,ry,1060,row_h,10,ACCENT,PANEL_ALT);
+  else outlined_rect(110,ry,1060,row_h,10,BORDER,PANEL);
+
+  text(F_NAME,130,ry+24,p->name[0]?p->name:"Unnamed device",TEXT);
+  char info[128];
+  const char*pn=(p->preset>=0&&p->preset<3)?pshort[p->preset]:"Bal";
+  snprintf(info,sizeof(info),"%s  |  %d%%  |  %s  |  %s%s%s%s",
+           p->address,p->volume,pn,p->joint?"Joint":"Dual",
+           p->bass_boost?"  |  Bass+":"",p->night_mode?"  |  Night":"",p->mono?"  |  Mono":"");
+  text(F_SMALL,130,ry+43,info,MUTED);
+
+  unsigned long pmac=(unsigned long)strtoull(p->address,NULL,16);
+  if(state.selected&&pmac==state.selected){
+   text_r(F_SMALLB,1148,ry+31,state.streaming?"Active":"Selected",state.streaming?COL_OK:ACCENT);
+  }else if(act){
+   text_r(F_SMALLB,1148,ry+31,"X Connect  |  Tri Forget",ACCENT);
+  }
+ }
+
+ if(notice[0]&&g_now<notice_until){
+  text(F_SMALL,114,536,notice,COL_WARN);
+ }
+}
+
+static void draw_settings_privacy(int l){
+ int is_online=(l!=UI_OFFLINE);
+ char buf[64];
+ static const char*const sec_names[BTA_SEC_COUNT]={"Off","LAN PIN","Localhost-only"};
+
+ outlined_rect(86,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,114,206,"Power & Privacy",TEXT);
+ text_r(F_SMALL,600,205,"Saved on console",MUTED);
+ fill(114,222,486,1,BORDER);
+
+ if(is_online&&ext_ok&&state.silence_min>0){
+  if(state.silence_rem_s>0)snprintf(buf,sizeof(buf),"%d min (%dm%02ds left)",state.silence_min,state.silence_rem_s/60,state.silence_rem_s%60);
+  else snprintf(buf,sizeof(buf),"%d min",state.silence_min);
+ }else if(is_online)snprintf(buf,sizeof(buf),"Off");
+ else snprintf(buf,sizeof(buf),"Unavailable");
+ draw_settings_row(PRIV_SILENCE,110,242,494,64,"Auto-disconnect",buf,TEXT,is_online,!is_online);
+
+ draw_settings_row(PRIV_DIAG,110,320,494,64,"Diagnostic uploads",ui_diag_opt_out?"Opted out":"Enabled",ui_diag_opt_out?COL_WARN:COL_OK,1,0);
+
+ fill(114,412,486,1,BORDER);
+ const char*lh="Controls silence disconnect and diagnostic telemetry.";
+ if(settings_focus==PRIV_SILENCE)lh="Fully disconnects the device and restores TV sound after continuous silence.";
+ else if(settings_focus==PRIV_DIAG)lh="Stops diagnostic uploads from both the payload and PS4 app.";
+ paragraph(F_SMALL,114,442,486,19,lh,MUTED);
+
+ outlined_rect(652,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,680,206,"Web UI Security",TEXT);
+ text_r(F_SMALLB,1166,205,"Port 8097",MUTED);
+ fill(680,222,486,1,BORDER);
+
+ int sm=(is_online&&ext_ok&&state.sec_mode>=0&&state.sec_mode<BTA_SEC_COUNT)?state.sec_mode:0;
+ draw_settings_row(PRIV_SEC_MODE,676,242,494,64,"Access mode",is_online?sec_names[sm]:"Unavailable",sm?COL_OK:MUTED,is_online,!is_online);
+
+ const char*pin_lbl=!is_online?"Unavailable":(state.sec_pin_set?"Set (X change / Tri clear)":"Not set (X to set)");
+ draw_settings_row(PRIV_SEC_PIN,676,320,494,64,"LAN PIN",pin_lbl,(is_online&&state.sec_pin_set)?COL_OK:TEXT,0,!is_online);
+
+ fill(680,412,486,1,BORDER);
+ if(notice[0]&&g_now<notice_until){
+  paragraph(F_SMALL,680,442,486,19,notice,COL_WARN);
+ }else{
+  paragraph(F_SMALL,680,442,486,19,"The PS4 app on 127.0.0.1 is always allowed even when LAN PIN or Localhost-only is enabled.",MUTED);
+ }
+}
+
+static void draw_settings(int l){
+ draw_settings_tabs();
+ if(settings_tab==SET_TAB_EQ)draw_settings_eq(l);
+ else if(settings_tab==SET_TAB_DEVICES)draw_settings_devices(l);
+ else if(settings_tab==SET_TAB_PRIVACY)draw_settings_privacy(l);
+ else draw_settings_general(l);
+}
+
 /* Dialogs share a centered surface with left-aligned copy and bottom actions. */
 static void dialog_frame(int y,int h,int icon_id,const char*mark,const char*title){
  outlined_rect(360,y,560,h,15,TRACK,PANEL);
@@ -1041,23 +1561,29 @@ static void dialog_frame(int y,int h,int icon_id,const char*mark,const char*titl
 static void draw_pin(const struct bt_device*target,const char*pin,int digit,int allow_hold){
  const int y=180,h=360;
  char buf[TBUF],name[TBUF];
- if(target){
+ if(sec_pin_modal){
+  snprintf(buf,sizeof(buf),"Choose a 4-digit PIN for LAN access to the Web UI on port 8097.");
+  dialog_frame(y,h,-1,"#","Set Web UI PIN");
+ }else if(target){
   dev_name(target,name,sizeof(name));
   snprintf(buf,sizeof(buf),"%.96s is asking for a PIN. Try 0000 or 1234.",name);
- }else snprintf(buf,sizeof(buf),"This device is asking for a PIN. Try 0000 or 1234.");
- dialog_frame(y,h,-1,"...","Pairing PIN");
+  dialog_frame(y,h,-1,"...","Pairing PIN");
+ }else{
+  snprintf(buf,sizeof(buf),"This device is asking for a PIN. Try 0000 or 1234.");
+  dialog_frame(y,h,-1,"...","Pairing PIN");
+ }
  paragraph(F_BODY,390,y+141,500,20,buf,MUTED);
  for(int i=0;i<4;i++){
   int x=390+i*66;
-  outlined_rect(x,y+185,56,64,8,i==digit?TEXT:TRACK,i==digit?BORDER:BG);
-  if(i==digit)outlined_rect(x+2,y+187,52,60,6,TEXT,BORDER);
+  outlined_rect(x,y+185,56,64,8,i==digit?ACCENT:TRACK,i==digit?PANEL_ALT:BG);
+  if(i==digit)outlined_rect(x+2,y+187,52,60,6,ACCENT,PANEL_ALT);
   char num[2]={pin[i],0};
   text(F_DIALOG,x+(56-text_w(F_DIALOG,num))/2,y+227,num,TEXT);
  }
  text(F_SMALL,664,y+204,"Left / Right: Select digit",MUTED);
  text(F_SMALL,664,y+228,"Up / Down: Change digit",MUTED);
- int x=890-button_w("Submit PIN",I_BCROSS,NULL);
- button_held(890,y+h-66,"Submit PIN",I_BCROSS,NULL,1,UI_BTN_CROSS,allow_hold);
+ int x=890-button_w(sec_pin_modal?"Save PIN":"Submit PIN",I_BCROSS,NULL);
+ button_held(890,y+h-66,sec_pin_modal?"Save PIN":"Submit PIN",I_BCROSS,NULL,1,UI_BTN_CROSS,allow_hold);
  button_held(x-12,y+h-66,"Cancel",I_BCIRCLE,NULL,0,UI_BTN_CIRCLE,allow_hold);
 }
 
@@ -1081,14 +1607,14 @@ static void draw_download_kind(int kind,uint64_t bytes,uint64_t total,const char
    text(F_SMALLB,390,y+215,buf,TEXT);
    snprintf(buf,sizeof(buf),"%s / %s",received,tot_s);
    text_r(F_SMALL,890,y+215,buf,MUTED);
-   rrect(390,y+230,(int)(500*ratio),6,3,TEXT);
+   rrect(390,y+230,(int)(500*ratio),6,3,ACCENT);
   }else{
    snprintf(buf,sizeof(buf),"%s downloaded",received);
    text(F_SMALLB,390,y+215,buf,TEXT);
    text_r(F_SMALL,890,y+215,"Total size unknown",MUTED);
    int offset=(int)((now/4)%750);
    if(offset>375)offset=750-offset;
-   rrect(390+offset,y+230,125,6,3,TEXT);
+   rrect(390+offset,y+230,125,6,3,ACCENT);
   }
   button_held(890,y+h-66,"Cancel",I_BCIRCLE,NULL,0,UI_BTN_CIRCLE,allow_hold);
  }else if(kind==POPUP_DL_DONE){
@@ -1214,7 +1740,7 @@ static void draw_popups(int pinmode,const struct bt_device*target,const char*pin
   snprintf(g_anim.snap_dl_err,sizeof(g_anim.snap_dl_err),"%s",dl_err);
  }
 
- if(!g_anim.init){
+ if(!g_anim.init||!cfg_animations){
   g_anim.pop_kind=req;
   g_anim.pop_active_kind=req;
   g_anim.pop_prev_kind=POPUP_NONE;
@@ -1267,6 +1793,117 @@ static void draw_popups(int pinmode,const struct bt_device*target,const char*pin
  paint_popup_card(g_anim.pop_active_kind,now,bg_alpha,5.0f*(1.0f-g_anim.pop_alpha),req!=POPUP_NONE);
 }
 
+static void draw_selftest(uint64_t now){
+ (void)now;
+ int step=state.st_step;
+ if(step<0||step>=BTA_ST_STEP_COUNT)step=0;
+ int sub=state.st_sub;
+ char buf[128];
+
+ static const char*step_tabs[3]={"1  Volume","2  EQ & DSP","3  Game Audio"};
+ static const char*step_titles[3]={
+  "Volume >100% & AVRCP",
+  "EQ / DSP & Presets",
+  "Connect & Game Audio"
+ };
+ static const char*step_hints[3]={
+  "Listen for smooth volume steps with no harsh clipping, jumps, or mute above 100%.",
+  "Listen for Bass +10 dB, Bass boost, Night mode, L/R pan, Mono, and preset switch.",
+  "Listen to the tone and game audio for clear sound with no noticeable stutter."
+ };
+
+ /* Top 3-step indicator strip */
+ int tx=86,ty=94,tw=356,th=40,gap=20;
+ for(int i=0;i<BTA_ST_STEP_COUNT;i++){
+  int res=state.st_res[i];
+  int active=(i==step);
+  uint32_t bg=active?PANEL_ALT:PANEL;
+  uint32_t bd=active?ACCENT:(res==BTA_STRES_PASS?COL_OK:(res==BTA_STRES_FAIL?COL_BAD:BORDER));
+  uint32_t fg=active?TEXT:(res==BTA_STRES_PASS?COL_OK:(res==BTA_STRES_FAIL?COL_BAD:MUTED));
+  int ix=tx+i*(tw+gap);
+  rrect(ix,ty,tw,th,10,bd);
+  rrect(ix+1,ty+1,tw-2,th-2,9,bg);
+  text(F_SMALLB,ix+(tw-text_w(F_SMALLB,step_tabs[i]))/2,ty+25,step_tabs[i],fg);
+  if(res==BTA_STRES_PASS)icon_c(I_CHECK,ix+tw-22,ty+20,COL_OK,255);
+  else if(res==BTA_STRES_FAIL)icon_c(I_BANG,ix+tw-22,ty+20,COL_BAD,255);
+ }
+
+ /* Main visual card */
+ rrect(86,154,1108,392,18,BORDER);
+ rrect(87,155,1106,390,17,PANEL);
+ snprintf(buf,sizeof(buf),"GUIDED SELF-TEST  ·  STEP %d OF %d",step+1,BTA_ST_STEP_COUNT);
+ text(F_KICKER,124,196,buf,MUTED);
+
+ /* Now playing badge */
+ const char*lbl=state.st_label[0]?state.st_label:"Running test...";
+ snprintf(buf,sizeof(buf),"NOW PLAYING · %s",lbl);
+ int bw=text_w(F_SMALLB,buf)+34;
+ if(bw>440)bw=440;
+ rrect(1156-bw,174,bw,32,16,ACCENT);
+ rrect(1157-bw,175,bw-2,30,15,PANEL_ALT);
+ disc(1156-bw+15,190,4,ACCENT,255);
+ text_fit(F_SMALLB,1156-bw+26,195,buf,TEXT,bw-36);
+
+ text(F_TITLE,124,244,step_titles[step],TEXT);
+ text_fit(F_BODY,124,274,step_hints[step],MUTED,1020);
+ fill(124,296,1032,1,BORDER);
+
+ /* Sub-stage timeline pills */
+ int py=318;
+ if(step==BTA_ST_STEP_VOLUME){
+  static const char*stages[4]={"50%","100%","130% Boost","150% Limiter"};
+  int pw=244,pg=18;
+  for(int i=0;i<4;i++){
+   int on=(i==sub);
+   int px=124+i*(pw+pg);
+   rrect(px,py,pw,42,10,on?ACCENT:BORDER);
+   rrect(px+1,py+1,pw-2,40,9,on?ACCENT:TRACK);
+   text(F_SMALLB,px+(pw-text_w(F_SMALLB,stages[i]))/2,py+26,stages[i],on?ACCENT_INK:MUTED);
+  }
+ }else if(step==BTA_ST_STEP_EQ_DSP){
+  static const char*stages[7]={"Flat","Bass +10","Boost","Night","Left","Right","Mono"};
+  int pw=136,pg=13;
+  for(int i=0;i<7;i++){
+   int on=(i==sub);
+   int px=124+i*(pw+pg);
+   rrect(px,py,pw,42,10,on?ACCENT:BORDER);
+   rrect(px+1,py+1,pw-2,40,9,on?ACCENT:TRACK);
+   text(F_SMALLB,px+(pw-text_w(F_SMALLB,stages[i]))/2,py+26,stages[i],on?ACCENT_INK:MUTED);
+  }
+ }else{
+  const char*s3=state.test?"Playing confirmation tone":"Listening to game audio";
+  rrect(124,py,340,42,10,ACCENT);
+  rrect(125,py+1,338,40,9,PANEL_ALT);
+  text(F_SMALLB,124+(340-text_w(F_SMALLB,s3))/2,py+26,s3,TEXT);
+ }
+
+ /* Stereo L / R live peak bars */
+ int lv=meter_l_s<0?0:(meter_l_s>100?100:meter_l_s);
+ int rv=meter_r_s<0?0:(meter_r_s>100?100:meter_r_s);
+ int bx=124,bar_w=960,by_l=396,by_r=434;
+ text(F_SMALLB,bx,by_l+13,"L",lv>5?TEXT:MUTED);
+ rrect(bx+32,by_l,bar_w,16,8,TRACK);
+ if(lv>0)rrect(bx+32,by_l,bar_w*lv/100,16,8,lv>90?ACCENT_SOFT:COL_OK);
+ snprintf(buf,sizeof(buf),"%d%%",lv);
+ text_r(F_SMALLB,1156,by_l+13,buf,MUTED);
+
+ text(F_SMALLB,bx,by_r+13,"R",rv>5?TEXT:MUTED);
+ rrect(bx+32,by_r,bar_w,16,8,TRACK);
+ if(rv>0)rrect(bx+32,by_r,bar_w*rv/100,16,8,rv>90?ACCENT_SOFT:COL_OK);
+ snprintf(buf,sizeof(buf),"%d%%",rv);
+ text_r(F_SMALLB,1156,by_r+13,buf,MUTED);
+
+ /* Bottom live telemetry strip inside card */
+ fill(124,474,1032,1,BORDER);
+ int vol=state.volume<0?0:(state.volume>150?150:state.volume);
+ static const char*pnames[3]={"Low latency","Balanced","High stability"};
+ int pi=state.preset>=0&&state.preset<3?state.preset:1;
+ snprintf(buf,sizeof(buf),"Volume: %d%%%s   ·   Preset: %s   ·   Balance: %d   ·   Bitpool: %d",
+          vol,state.volume_synced?" (AVRCP)":"",pnames[pi],state.balance,state.bitpool);
+ text(F_BODY,124,512,buf,MUTED);
+ text_r(F_SMALLB,1156,512,"Did that sound right?",TEXT);
+}
+
 static void draw(int pinmode,const char*pin,int digit){
  uint64_t now=g_now/1000;
  uint64_t dt_us=0;
@@ -1288,16 +1925,25 @@ static void draw(int pinmode,const char*pin,int digit){
   }
  }
 
- int modal_open=pinmode||(dl_state!=BTA_DL_NONE)||announcement_visible;
+ int st_active=online&&ext_ok&&state.st_state==BTA_ST_RUNNING;
+ int modal_open=!st_active&&(pinmode||sec_pin_modal||(dl_state!=BTA_DL_NONE)||announcement_visible);
  int allow_bg_hold=!modal_open;
 
+ sync_theme();
  set_surface(back,WIDTH,WIDTH,HEIGHT);
  fill(0,0,WIDTH,HEIGHT,BG);
+ draw_snow(now);
  draw_header(allow_bg_hold);
- draw_playback(l,target,pinmode,now,dt_us,allow_bg_hold);
- draw_devices(l,n,pinmode,now,allow_bg_hold);
+ if(st_active){
+  draw_selftest(now);
+ }else if(settings_open){
+  draw_settings(l);
+ }else{
+  draw_playback(l,target,pinmode,now,dt_us,allow_bg_hold);
+  draw_devices(l,n,pinmode,now,allow_bg_hold);
+ }
  draw_shortcuts(l,n,allow_bg_hold);
- draw_popups(pinmode,target,pin,digit,now);
+ if(!st_active)draw_popups(pinmode||sec_pin_modal,target,pin,digit,now);
 
  g_anim.init=1;
 }

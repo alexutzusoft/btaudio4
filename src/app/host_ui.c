@@ -47,6 +47,38 @@ static void apply(const char*k,const char*v){
  else if(!strcmp(k,"pin"))pinmode=atoi(v);
  else if(!strcmp(k,"pin_text"))snprintf(pin_text,sizeof(pin_text),"%s",v);
  else if(!strcmp(k,"pin_digit"))pin_digit=atoi(v);
+ else if(!strcmp(k,"theme")){cfg_theme=atoi(v);sync_theme();}
+ else if(!strcmp(k,"vol_step"))cfg_vol_step=atoi(v);
+ else if(!strcmp(k,"animations"))cfg_animations=atoi(v);
+ else if(!strcmp(k,"settings"))settings_open=atoi(v);
+ else if(!strcmp(k,"settings_tab"))settings_tab=atoi(v);
+ else if(!strcmp(k,"settings_focus"))settings_focus=atoi(v);
+ else if(!strcmp(k,"eq_bass"))state.eq_bass=atoi(v);
+ else if(!strcmp(k,"eq_mid"))state.eq_mid=atoi(v);
+ else if(!strcmp(k,"eq_treble"))state.eq_treble=atoi(v);
+ else if(!strcmp(k,"balance"))state.balance=atoi(v);
+ else if(!strcmp(k,"bass_boost"))state.bass_boost=atoi(v);
+ else if(!strcmp(k,"night_mode"))state.night_mode=atoi(v);
+ else if(!strcmp(k,"mono"))state.mono=atoi(v);
+ else if(!strcmp(k,"diag_opt_out")){ui_diag_opt_out=atoi(v);state.diag_opt_out=atoi(v);}
+ else if(!strcmp(k,"sec_mode"))state.sec_mode=atoi(v);
+ else if(!strcmp(k,"sec_pin_set"))state.sec_pin_set=atoi(v);
+ else if(!strcmp(k,"silence_min"))state.silence_min=atoi(v);
+ else if(!strcmp(k,"silence_rem_s"))state.silence_rem_s=atoi(v);
+ else if(!strcmp(k,"joint_known"))joint_known=atoi(v);
+ else if(!strcmp(k,"joint_enabled"))joint_enabled=atoi(v);
+ else if(!strcmp(k,"profile")){
+  if(profiles_count<BTA_PROFILE_LIMIT){
+   struct ui_profile*p=&profiles_list[profiles_count++];
+   memset(p,0,sizeof(*p));
+   const char*bar=strrchr(v,'|');
+   if(bar){
+    size_t n=(size_t)(bar-v);if(n>95)n=95;memcpy(p->name,v,n);p->name[n]=0;
+    snprintf(p->address,sizeof(p->address),"%.12s",bar+1);
+    p->volume=55;p->preset=1;p->joint=1;
+   }
+  }
+ }
  else if(!strcmp(k,"dev")){
   struct bt_device*d=&state.devices[state.count];const char*bar=strrchr(v,'|');if(!bar||state.count>=BT_DEVICE_LIMIT)return;
   size_t n=(size_t)(bar-v);if(n>95)n=95;memcpy(d->name,v,n);d->name[n]=0;

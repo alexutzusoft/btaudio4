@@ -716,6 +716,8 @@ static void *diag_thread(void *arg) {
   if (!running && now >= d->stop_deadline) break;
 
   if (running && now >= next_cfg) {
+   int disk_opt = exists(DIAG_OPT_OUT_PATH) ? 1 : 0;
+   __atomic_store_n(&d->opt_out, disk_opt, __ATOMIC_RELEASE);
    struct diag_url next_url;
    load_url_config(&next_url);
    if (!urls_equal(&url, &next_url)) {
@@ -726,6 +728,16 @@ static void *diag_thread(void *arg) {
     sock = -1;
    }
    next_cfg = now + DIAG_RELOAD_US;
+  }
+
+  if (__atomic_load_n(&d->opt_out, __ATOMIC_ACQUIRE)) {
+   u32 cur_head = __atomic_load_n(&d->head, __ATOMIC_ACQUIRE);
+   __atomic_store_n(&d->tail, cur_head, __ATOMIC_RELEASE);
+   __atomic_store_n(&d->urgent, 0, __ATOMIC_RELEASE);
+   if (sock >= 0) { closefd(sock); sock = -1; }
+   if (!running) break;
+   d->sleep(200000);
+   continue;
   }
 
   u32 head = __atomic_load_n(&d->head, __ATOMIC_ACQUIRE);
@@ -864,6 +876,7 @@ void diag_init(struct diag_reporter *d,
  }
  d->cap = DIAG_RING_SIZE;
  d->next_seq = 1;
+ d->opt_out = exists(DIAG_OPT_OUT_PATH) ? 1 : 0;
 
  load_client_id_disk(d);
  fmt_hex64(entropy64(d), d->session_id);
@@ -886,8 +899,18 @@ void diag_init(struct diag_reporter *d,
  d->alive = 1;
 }
 
+void diag_set_opt_out(struct diag_reporter *d, int opt_out) {
+ if (!d) return;
+ int v = opt_out ? 1 : 0;
+ __atomic_store_n(&d->opt_out, v, __ATOMIC_RELEASE);
+ if (v) {
+  __atomic_store_n(&d->urgent, 0, __ATOMIC_RELEASE);
+ }
+}
+
 void diag_push_ex(struct diag_reporter *d, const char *data, u32 len, int urgent) {
  if (!d || !d->ring || !len || len >= d->cap) return;
+ if (__atomic_load_n(&d->opt_out, __ATOMIC_ACQUIRE)) return;
  u32 tail = __atomic_load_n(&d->tail, __ATOMIC_ACQUIRE);
  u32 head = d->head;
  u32 used = head - tail;

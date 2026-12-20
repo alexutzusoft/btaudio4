@@ -1,6 +1,6 @@
 #ifndef BTA_VERSION_H
 #define BTA_VERSION_H
 
-#define BTA_VERSION "2.0.1"
+#define BTA_VERSION "3.0.0"
 
 #endif

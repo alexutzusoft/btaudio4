@@ -199,13 +199,32 @@ static int app_has_focus(void){
  return sceSystemServiceGetStatus(&status)<0||(!status.system_ui_overlaid&&!status.in_background);
 }
 
+#define DIAG_OPT_OUT_PATH "/data/bta_audio/diag_opt_out"
+static int diag_opt_out_file(void){
+ int fd=sceKernelOpen(DIAG_OPT_OUT_PATH,0,0);
+ if(fd<0)return 0;
+ sceKernelClose(fd);
+ return 1;
+}
+static int set_diag_opt_out_file(int opt_out){
+ if(opt_out){
+  int fd=sceKernelOpen(DIAG_OPT_OUT_PATH,0x601,0644);
+  if(fd<0)return -1;
+  sceKernelWrite(fd,"off\n",4);
+  sceKernelClose(fd);
+  return 0;
+ }
+ sceKernelUnlink(DIAG_OPT_OUT_PATH);
+ return 0;
+}
+
 static int refresh(void){
  struct bt_native next;memset(&next,0,sizeof(next));
  int err=0;
  int fd=local_socket(8097,&err);
  if(fd<0){
   if(online||g_now>=refresh_err_at){refresh_err_at=g_now+10000000;char m[96];snprintf(m,sizeof(m),"refresh: socket err=%d (fd=%d)",err,fd);logline(m);}
-  online=0;log_service_change();return -1;
+  online=0;joint_known=0;log_service_change();return -1;
  }
  char req[160];
  snprintf(req,sizeof(req),"GET /api/native HTTP/1.1\r\nHost: 127.0.0.1:8097\r\n"
@@ -213,7 +232,7 @@ static int refresh(void){
  if(write_all(fd,req,strlen(req),&err)){
   close(fd);
   if(online||g_now>=refresh_err_at){refresh_err_at=g_now+10000000;char m[96];snprintf(m,sizeof(m),"refresh: write err=%d",err);logline(m);}
-  online=0;log_service_change();return -1;
+  online=0;joint_known=0;log_service_change();return -1;
  }
  char resp[8192];size_t used=0;
  while(used<sizeof(resp)){ssize_t n=recv(fd,resp+used,sizeof(resp)-used,0);if(n<=0)break;used+=(size_t)n;}
@@ -221,21 +240,22 @@ static int refresh(void){
  if(used<12||strncmp(resp,"HTTP/1.1 200",12)){
   char line[64]={0};for(size_t i=0;i<used&&i+1<sizeof(line)&&resp[i]!='\r'&&resp[i]!='\n';i++)line[i]=(resp[i]>=32&&resp[i]<127)?resp[i]:'?';
   char m[144];snprintf(m,sizeof(m),"refresh: bad HTTP (used=%zu) \"%s\"",used,line);logline(m);
-  online=0;log_service_change();return -1;
+  online=0;joint_known=0;log_service_change();return -1;
  }
  char*body=0;for(size_t i=0;i+3<used;i++)if(resp[i]=='\r'&&resp[i+1]=='\n'&&resp[i+2]=='\r'&&resp[i+3]=='\n'){body=resp+i+4;break;}
  size_t avail=body?(size_t)(resp+used-body):0;
  if(!body||avail<offsetof(struct bt_native,link)){
   char m[96];snprintf(m,sizeof(m),"refresh: short body (%zu bytes)",avail);logline(m);
-  online=0;log_service_change();return -1;
+  online=0;joint_known=0;log_service_change();return -1;
  }
  memcpy(&next,body,avail<sizeof(next)?avail:sizeof(next));
  if(next.magic!=BT_NATIVE_MAGIC||next.version!=2||next.count<0||next.count>BT_DEVICE_LIMIT){
   char m[128];snprintf(m,sizeof(m),"refresh: invalid header magic=0x%x ver=%u count=%d",next.magic,next.version,next.count);logline(m);
-  online=0;log_service_change();return -1;
+  online=0;joint_known=0;log_service_change();return -1;
  }
  unsigned long selected=(focus>=0&&focus<state.count)?state.devices[focus].address:0;
  state=next;ext_ok=avail>=sizeof(next);state.message[127]=0;for(int i=0;i<state.count;i++)state.devices[i].name[95]=0;
+ if(ext_ok)ui_diag_opt_out=state.diag_opt_out;
  if(selected){for(int i=0;i<state.count;i++)if(state.devices[i].address==selected)focus=i;}
  if(focus<0||focus>=state.count)focus=0;
  online=1;last_launch_try=0;log_service_change();flush_app_logs_to_payload(0);return 0;
@@ -466,15 +486,224 @@ static void action(const char*path){
  refresh();
 }
 static void volume_change(int amount){
- if(!online)return;int value=state.volume+amount;if(value<0)value=0;if(value>100)value=100;
+ if(!online)return;int value=state.volume+amount;if(value<0)value=0;if(value>150)value=150;
  char path[40];snprintf(path,sizeof(path),"/api/volume/%d",value);action(path);
 }
-static void preset_cycle(void){
+static int load_settings(void){
+ struct bta_settings s;memset(&s,0,sizeof(s));
+ cfg_theme=THEME_CHRISTMAS;cfg_vol_step=5;cfg_animations=1;
+ int fd=sceKernelOpen("/data/bta_audio/settings.bin",0,0);
+ if(fd<0){sync_theme();return 0;}
+ ssize_t n=sceKernelRead(fd,&s,sizeof(s));
+ sceKernelClose(fd);
+ if(n==(ssize_t)sizeof(s)&&s.magic==BTA_SETTINGS_MAGIC&&s.version==BTA_SETTINGS_VER){
+  if(s.theme>=0&&s.theme<THEME_COUNT)cfg_theme=s.theme;
+  if(s.vol_step==1||s.vol_step==5||s.vol_step==10)cfg_vol_step=s.vol_step;
+  cfg_animations=s.animations?1:0;
+ }
+ sync_theme();
+ return 1;
+}
+static void save_settings(void){
+ struct bta_settings s={BTA_SETTINGS_MAGIC,BTA_SETTINGS_VER,cfg_theme,cfg_vol_step,cfg_animations?1:0};
+ int fd=sceKernelOpen("/data/bta_audio/settings.tmp",0x601,0644);
+ if(fd<0){logline("settings: open tmp failed");return;}
+ ssize_t w=sceKernelWrite(fd,&s,sizeof(s));
+ sceKernelClose(fd);
+ if(w==(ssize_t)sizeof(s)){
+  sceKernelRename("/data/bta_audio/settings.tmp","/data/bta_audio/settings.bin");
+ }else{
+  logline("settings: write failed");
+ }
+}
+static int json_int_field(const char*obj,const char*end,const char*key,int def){
+ char pat[48];snprintf(pat,sizeof(pat),"\"%s\":",key);
+ const char*p=strstr(obj,pat);
+ if(!p||p>=end)return def;
+ p+=strlen(pat);
+ while(p<end&&(*p==' '||*p=='\t'))p++;
+ return atoi(p);
+}
+static void json_str_field(const char*obj,const char*end,const char*key,char*out,size_t cap){
+ out[0]=0;
+ char pat[48];snprintf(pat,sizeof(pat),"\"%s\":\"",key);
+ const char*p=strstr(obj,pat);
+ if(!p||p>=end)return;
+ p+=strlen(pat);
+ size_t i=0;
+ while(p<end&&*p!='"'&&i+1<cap){
+  if(*p=='\\'&&p+1<end){p++;}
+  out[i++]=*p++;
+ }
+ out[i]=0;
+}
+static void parse_profiles_json(const char*body){
+ profiles_count=0;
+ const char*p=strstr(body,"\"profiles\":[");
+ if(!p)return;
+ p+=12;
+ while(*p&&profiles_count<BTA_PROFILE_LIMIT){
+  while(*p==' '||*p=='\t'||*p==',')p++;
+  if(*p==']'||!*p)break;
+  if(*p!='{')break;
+  const char*end=p+1;int in_str=0;
+  while(*end){
+   if(in_str){if(*end=='\\'&&end[1]){end+=2;continue;}if(*end=='"')in_str=0;}
+   else{if(*end=='"')in_str=1;else if(*end=='}')break;}
+   end++;
+  }
+  if(*end!='}')break;
+  struct ui_profile*pr=&profiles_list[profiles_count];
+  memset(pr,0,sizeof(*pr));
+  json_str_field(p,end,"address",pr->address,sizeof(pr->address));
+  json_str_field(p,end,"name",pr->name,sizeof(pr->name));
+  pr->volume=json_int_field(p,end,"volume",40);
+  pr->preset=json_int_field(p,end,"preset",1);
+  pr->joint=json_int_field(p,end,"joint",1);
+  pr->eq_bass=json_int_field(p,end,"eq_bass",0);
+  pr->eq_mid=json_int_field(p,end,"eq_mid",0);
+  pr->eq_treble=json_int_field(p,end,"eq_treble",0);
+  pr->balance=json_int_field(p,end,"balance",0);
+  pr->bass_boost=json_int_field(p,end,"bass_boost",0);
+  pr->night_mode=json_int_field(p,end,"night_mode",0);
+  pr->mono=json_int_field(p,end,"mono",0);
+  if(pr->address[0])profiles_count++;
+  p=end+1;
+ }
+ if(profiles_focus>=profiles_count)profiles_focus=profiles_count>0?profiles_count-1:0;
+}
+static void refresh_joint_status(void){
+ if(!online){joint_known=0;return;}
+ char body[16384];int err=0;
+ int code=http("GET","/api/status",body,sizeof(body),&err);
+ if(code!=200){joint_known=0;return;}
+ const char*p=strstr(body,"\"joint\":");
+ if(!p){joint_known=0;}
+ else{
+  p+=8;
+  while(*p==' '||*p=='\t')p++;
+  if(*p=='0'||*p=='1'){joint_enabled=(*p=='1');joint_known=1;}
+  else joint_known=0;
+ }
+ parse_profiles_json(body);
+}
+static void preset_step(int dir){
  if(!online)return;
  int cur=(state.preset>=0&&state.preset<BTA_PRESET_COUNT)?state.preset:BTA_PRESET_BALANCED;
- int next=(cur+1)%BTA_PRESET_COUNT;
+ int next=(cur+dir+BTA_PRESET_COUNT)%BTA_PRESET_COUNT;
  state.preset=next;
  char path[40];snprintf(path,sizeof(path),"/api/preset/%d",next);action(path);
+}
+static void preset_cycle(void){preset_step(1);}
+static int settings_tab_count(int tab){
+ if(tab==SET_TAB_EQ)return EQ_ITEM_COUNT;
+ if(tab==SET_TAB_PRIVACY)return PRIV_ITEM_COUNT;
+ if(tab==SET_TAB_DEVICES)return profiles_count>0?profiles_count:1;
+ return SETTINGS_ITEM_COUNT;
+}
+static int clamp_int(int v,int lo,int hi){return v<lo?lo:(v>hi?hi:v);}
+static void settings_adjust_eq(int item,int dir){
+ if(!online){set_notice("Start the audio payload first.");return;}
+ char path[64];
+ if(item==EQ_BASS){
+  int nv=clamp_int(state.eq_bass+dir,BTA_EQ_MIN_DB,BTA_EQ_MAX_DB);
+  state.eq_bass=nv;snprintf(path,sizeof(path),"/api/eq/bass/%d",nv);action(path);
+ }else if(item==EQ_MID){
+  int nv=clamp_int(state.eq_mid+dir,BTA_EQ_MIN_DB,BTA_EQ_MAX_DB);
+  state.eq_mid=nv;snprintf(path,sizeof(path),"/api/eq/mid/%d",nv);action(path);
+ }else if(item==EQ_TREBLE){
+  int nv=clamp_int(state.eq_treble+dir,BTA_EQ_MIN_DB,BTA_EQ_MAX_DB);
+  state.eq_treble=nv;snprintf(path,sizeof(path),"/api/eq/treble/%d",nv);action(path);
+ }else if(item==EQ_BALANCE){
+  int nv=clamp_int(state.balance+dir*5,BTA_BAL_MIN,BTA_BAL_MAX);
+  state.balance=nv;snprintf(path,sizeof(path),"/api/eq/balance/%d",nv);action(path);
+ }else if(item==EQ_BASS_BOOST){
+  int nv=state.bass_boost?0:1;
+  state.bass_boost=nv;snprintf(path,sizeof(path),"/api/eq/bass-boost/%d",nv);action(path);
+ }else if(item==EQ_NIGHT){
+  int nv=state.night_mode?0:1;
+  state.night_mode=nv;snprintf(path,sizeof(path),"/api/eq/night/%d",nv);action(path);
+ }else if(item==EQ_MONO){
+  int nv=state.mono?0:1;
+  state.mono=nv;snprintf(path,sizeof(path),"/api/eq/mono/%d",nv);action(path);
+ }else if(item==EQ_RESET){
+  action("/api/eq/reset");
+  set_notice("EQ reset to flat.");
+ }
+}
+static void settings_adjust_privacy(int item,int dir,int*sec_pin_digit,char sec_pin_buf[5]){
+ static const int sil_opts[5]={0,5,15,30,60};
+ char path[64];
+ if(item==PRIV_SILENCE){
+  if(!online){set_notice("Start the audio payload first.");return;}
+  int cur=0;for(int i=0;i<5;i++)if(sil_opts[i]==state.silence_min)cur=i;
+  int ni=(cur+dir+5)%5;
+  state.silence_min=sil_opts[ni];
+  snprintf(path,sizeof(path),"/api/silence/%d",sil_opts[ni]);action(path);
+ }else if(item==PRIV_DIAG){
+  int next_opt=ui_diag_opt_out?0:1;
+  if(online){
+   snprintf(path,sizeof(path),"/api/privacy/diag/%d",next_opt?0:1);
+   action(path);
+  }else{
+   if(set_diag_opt_out_file(next_opt)==0){
+    ui_diag_opt_out=next_opt;
+    set_notice(next_opt?"Diagnostic uploads disabled.":"Diagnostic uploads enabled.");
+   }
+  }
+ }else if(item==PRIV_SEC_MODE){
+  if(!online){set_notice("Start the audio payload first.");return;}
+  int nm=(state.sec_mode+dir+BTA_SEC_COUNT)%BTA_SEC_COUNT;
+  if(nm==BTA_SEC_PIN&&!state.sec_pin_set){
+   set_notice("Set a LAN PIN first (select LAN PIN below).");
+   return;
+  }
+  state.sec_mode=nm;
+  snprintf(path,sizeof(path),"/api/security/mode/%d",nm);action(path);
+ }else if(item==PRIV_SEC_PIN){
+  if(!online){set_notice("Start the audio payload first.");return;}
+  sec_pin_modal=1;*sec_pin_digit=0;memcpy(sec_pin_buf,"0000",5);
+ }
+}
+static void settings_adjust(int item,int dir){
+ if(item==SET_THEME){
+  cfg_theme=(cfg_theme+dir+THEME_COUNT)%THEME_COUNT;
+  sync_theme();
+  save_settings();
+  char m[64];snprintf(m,sizeof(m),"settings: theme=%s",g_theme->name);logline(m);
+ }else if(item==SET_VOL_STEP){
+  static const int steps[3]={1,5,10};
+  int idx=cfg_vol_step==1?0:(cfg_vol_step==10?2:1);
+  idx=(idx+dir+3)%3;
+  cfg_vol_step=steps[idx];
+  save_settings();
+  char m[64];snprintf(m,sizeof(m),"settings: vol_step=%d",cfg_vol_step);logline(m);
+ }else if(item==SET_ANIMATIONS){
+  cfg_animations=cfg_animations?0:1;
+  save_settings();
+  char m[64];snprintf(m,sizeof(m),"settings: animations=%d",cfg_animations);logline(m);
+ }else if(item==SET_PRESET){
+  if(!online){set_notice("Start the audio payload first.");return;}
+  logline("settings: preset");
+  preset_step(dir);
+ }else if(item==SET_TV){
+  if(!online){set_notice("Start the audio payload first.");return;}
+  logline("settings: tv");
+  action(state.tv?"/api/tv-off":"/api/tv-on");
+ }else if(item==SET_JOINT){
+  if(!online){set_notice("Start the audio payload first.");return;}
+  if(!state.selected){set_notice("Select a device first.");return;}
+  if(!joint_known){refresh_joint_status();if(!joint_known){set_notice("Could not read Joint stereo state.");return;}}
+  int next=joint_enabled?0:1;
+  logline(next?"settings: joint-on":"settings: joint-off");
+  action(next?"/api/joint-on":"/api/joint-off");
+  refresh_joint_status();
+ }else if(item==SET_TEST){
+  if(!dir||!online){if(!online)set_notice("Start the audio payload first.");return;}
+  logline("settings: test sound");
+  action("/api/test");
+  if(!notice[0])testing_until=g_now+2200000;
+ }
 }
 static void activate(void){
  if(!online){
@@ -491,6 +720,7 @@ static void activate(void){
  if(d->address==state.selected&&l!=BT_LINK_IDLE){action("/api/stop");return;}
  char msg[128];snprintf(msg,sizeof(msg),"action: select %012lX \"%.48s\"",d->address,d->name);logline(msg);
  char path[64];snprintf(path,sizeof(path),"/api/select/%012lX",d->address);action(path);
+ joint_known=0;
 }
 static void toggle_payload(void){
  if(online){
@@ -504,7 +734,7 @@ static void toggle_payload(void){
    refresh();
    return;
   }
-  online=0;
+  online=0;joint_known=0;
   state.streaming=0;state.wanted=0;state.scanning=0;state.pin_pending=0;state.test=0;
   state.link=BT_LINK_IDLE;state.meter=0;meter_s=0;
   log_service_change();
@@ -706,6 +936,10 @@ static void init_uid(void){
 }
 static void*direct_log_thread(void*arg){
  (void)arg;
+ if(diag_opt_out_file()){
+  __atomic_store_n(&g_direct_busy,0,__ATOMIC_RELEASE);
+  return 0;
+ }
  struct http_ctx ctx;
  int conn=-1,req=-1;
  char err[128]={0},cid[16]={0},base[320]={0},url[512]={0};
@@ -762,6 +996,7 @@ static void*direct_log_thread(void*arg){
  return 0;
 }
 static void trigger_direct_log_upload(int sync){
+ if(diag_opt_out_file()||ui_diag_opt_out)return;
  if(app_head==app_tail||__atomic_load_n(&g_direct_busy,__ATOMIC_ACQUIRE))return;
  if(!sync&&g_now<app_direct_at)return;
  size_t len=app_ring_peek(g_direct_buf,sizeof(g_direct_buf));
@@ -1117,7 +1352,7 @@ static void start_pkg_download(int retry){
 }
 
 int main(void){
- sceKernelMkdir("/data/bta_audio",0777);sceKernelChmod("/data/bta_audio",0777);log_rotate();g_start=sceKernelGetProcessTime();g_now=g_start;logline("BTAudio4 " BTA_VERSION " native app starting");init_uid();log_startup_env();
+ sceKernelMkdir("/data/bta_audio",0777);sceKernelChmod("/data/bta_audio",0777);log_rotate();g_start=sceKernelGetProcessTime();g_now=g_start;load_settings();ui_diag_opt_out=diag_opt_out_file();logline("BTAudio4 " BTA_VERSION " native app starting");init_uid();log_startup_env();
  int video=sceVideoOutOpen(0xff,0,0,0);if(video<0){char m[64];snprintf(m,sizeof(m),"VideoOutOpen failed (0x%x)",video);logline(m);trigger_direct_log_upload(1);return 1;}
  off_t memory;size_t size=8*1024*1024;void*base=0;
  int dm_rc=sceKernelAllocateDirectMemory(0,sceKernelGetDirectMemorySize(),size,0x200000,3,&memory);
@@ -1134,7 +1369,7 @@ int main(void){
  logline("Checking audio service");service_check();
  logline("Starting display loop");
  focus=0;for(int i=0;i<state.count;i++)if(state.devices[i].address==state.selected)focus=i;
- unsigned previous=0,init_held=0;int buffer=0,armed=0;long flip=0;uint64_t poll=0,repeat=0,first_draw=0,snap_cd=0,next_upd=0;int pinmode=0,pinignore=0,digit=0,auto_snapped=0;char pin[5]="0000";
+ unsigned previous=0,init_held=0;int buffer=0,armed=0;long flip=0;uint64_t poll=0,repeat=0,first_draw=0,snap_cd=0,next_upd=0;int pinmode=0,pinignore=0,digit=0,sec_digit=0,auto_snapped=0;char pin[5]="0000",sec_pin[5]="0000";
  for(;;){
   uint64_t now=sceKernelGetProcessTime();g_now=now;
   if(!g_uid_logged&&__atomic_load_n(&g_uid_ready,__ATOMIC_ACQUIRE)){
@@ -1173,11 +1408,23 @@ int main(void){
    if(g_dl_log[0])logline(g_dl_log);
   }
   if(now>=poll){
+   int prev_st=ext_ok?state.st_state:BTA_ST_IDLE;
    service_check();
+   int cur_st=(online&&ext_ok)?state.st_state:BTA_ST_IDLE;
+   if(cur_st==BTA_ST_RUNNING&&prev_st!=BTA_ST_RUNNING){
+    settings_open=0;sec_pin_modal=0;
+    logline("selftest: started");
+   }else if(prev_st==BTA_ST_RUNNING&&cur_st!=BTA_ST_RUNNING){
+    if(cur_st==BTA_ST_DONE)set_notice("Self-test finished — results sent.");
+    else if(cur_st==BTA_ST_CANCELLED)set_notice("Self-test cancelled.");
+    else if(cur_st==BTA_ST_ERROR)set_notice("Self-test stopped.");
+    logline("selftest: ended");
+   }
    if(!online&&app_head!=app_tail)trigger_direct_log_upload(0);
    uint64_t interval=2000000;
    if(!online&&!__atomic_load_n(&g_uid_ready,__ATOMIC_ACQUIRE)&&now<g_uid_deadline)interval=100000;
    else if(service_phase==SERVICE_STOPPING||service_phase==SERVICE_STARTING||service_phase==SERVICE_UNLOADING)interval=150000;
+   else if(online&&ext_ok&&state.st_state==BTA_ST_RUNNING)interval=150000;
    else if(online)interval=ui_link()==BT_LINK_STREAMING?300000:500000;
    poll=sceKernelGetProcessTime()+interval;
   }
@@ -1197,7 +1444,23 @@ int main(void){
   g_held=armed?(buttons&~init_held):0;
   announcement_visible=announcement.id[0]&&!pinmode&&dl_state==BTA_DL_NONE;
   if(!announcement_visible)announcement_close_at=0;
-  if(pinmode){
+  if(online&&ext_ok&&state.st_state==BTA_ST_RUNNING){
+   if(pressed&ORBIS_PAD_BUTTON_CROSS){action("/api/selftest/answer/pass");poll=now;}
+   else if(pressed&ORBIS_PAD_BUTTON_SQUARE){action("/api/selftest/answer/fail");poll=now;}
+   else if(pressed&ORBIS_PAD_BUTTON_TRIANGLE){action("/api/selftest/answer/replay");poll=now;}
+   else if(pressed&ORBIS_PAD_BUTTON_CIRCLE){action("/api/selftest/answer/cancel");poll=now;}
+  }else if(sec_pin_modal){
+   if(pressed&ORBIS_PAD_BUTTON_LEFT)sec_digit=(sec_digit+3)%4;
+   if(pressed&ORBIS_PAD_BUTTON_RIGHT)sec_digit=(sec_digit+1)%4;
+   if(pressed&ORBIS_PAD_BUTTON_UP)sec_pin[sec_digit]=(char)('0'+(sec_pin[sec_digit]-'0'+1)%10);
+   if(pressed&ORBIS_PAD_BUTTON_DOWN)sec_pin[sec_digit]=(char)('0'+(sec_pin[sec_digit]-'0'+9)%10);
+   if(pressed&ORBIS_PAD_BUTTON_CIRCLE){sec_pin_modal=0;}
+   if(pressed&ORBIS_PAD_BUTTON_CROSS){
+    char path[48];snprintf(path,sizeof(path),"/api/security/pin/%s",sec_pin);
+    logline("settings: set web pin");action(path);
+    set_notice("Web UI PIN saved.");sec_pin_modal=0;
+   }
+  }else if(pinmode){
    if(pressed&ORBIS_PAD_BUTTON_LEFT)digit=(digit+3)%4;if(pressed&ORBIS_PAD_BUTTON_RIGHT)digit=(digit+1)%4;
    if(pressed&ORBIS_PAD_BUTTON_UP)pin[digit]=(char)('0'+(pin[digit]-'0'+1)%10);if(pressed&ORBIS_PAD_BUTTON_DOWN)pin[digit]=(char)('0'+(pin[digit]-'0'+9)%10);
    if(pressed&ORBIS_PAD_BUTTON_CIRCLE){pinmode=0;pinignore=1;}
@@ -1217,6 +1480,55 @@ int main(void){
      announcement_visible=0;
     }else announcement_save_error=1;
    }
+  }else if(settings_open){
+   if(pressed&(ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_OPTIONS)){
+    settings_open=0;
+    logline("settings: closed");
+   }else if(pressed&ORBIS_PAD_BUTTON_L1){
+    settings_tab=(settings_tab+SET_TAB_COUNT-1)%SET_TAB_COUNT;
+    settings_focus=0;
+    if(settings_tab==SET_TAB_DEVICES&&online)refresh_joint_status();
+   }else if(pressed&ORBIS_PAD_BUTTON_R1){
+    settings_tab=(settings_tab+1)%SET_TAB_COUNT;
+    settings_focus=0;
+    if(settings_tab==SET_TAB_DEVICES&&online)refresh_joint_status();
+   }else if(settings_tab==SET_TAB_DEVICES){
+    if(profiles_count>0){
+     if(pressed&ORBIS_PAD_BUTTON_DOWN)profiles_focus=(profiles_focus+1)%profiles_count;
+     if(pressed&ORBIS_PAD_BUTTON_UP)profiles_focus=(profiles_focus+profiles_count-1)%profiles_count;
+     if(pressed&ORBIS_PAD_BUTTON_CROSS&&online){
+      char path[64];snprintf(path,sizeof(path),"/api/profile/select/%s",profiles_list[profiles_focus].address);
+      logline("settings: profile select");action(path);
+      settings_open=0;
+     }
+     if(pressed&ORBIS_PAD_BUTTON_TRIANGLE&&online){
+      char path[64];snprintf(path,sizeof(path),"/api/profile/forget/%s",profiles_list[profiles_focus].address);
+      logline("settings: profile forget");action(path);
+      refresh_joint_status();
+     }
+    }
+   }else{
+    int cnt=settings_tab_count(settings_tab);
+    if(pressed&ORBIS_PAD_BUTTON_DOWN)settings_focus=(settings_focus+1)%cnt;
+    if(pressed&ORBIS_PAD_BUTTON_UP)settings_focus=(settings_focus+cnt-1)%cnt;
+    if(settings_tab==SET_TAB_GENERAL){
+     if(pressed&ORBIS_PAD_BUTTON_RIGHT){if(settings_focus!=SET_TEST)settings_adjust(settings_focus,1);}
+     if(pressed&ORBIS_PAD_BUTTON_LEFT){if(settings_focus!=SET_TEST)settings_adjust(settings_focus,-1);}
+     if(pressed&ORBIS_PAD_BUTTON_CROSS)settings_adjust(settings_focus,1);
+    }else if(settings_tab==SET_TAB_EQ){
+     if(pressed&ORBIS_PAD_BUTTON_RIGHT){if(settings_focus!=EQ_RESET)settings_adjust_eq(settings_focus,1);}
+     if(pressed&ORBIS_PAD_BUTTON_LEFT){if(settings_focus!=EQ_RESET)settings_adjust_eq(settings_focus,-1);}
+     if(pressed&ORBIS_PAD_BUTTON_CROSS)settings_adjust_eq(settings_focus,1);
+    }else if(settings_tab==SET_TAB_PRIVACY){
+     if(pressed&ORBIS_PAD_BUTTON_RIGHT){if(settings_focus!=PRIV_SEC_PIN)settings_adjust_privacy(settings_focus,1,&sec_digit,sec_pin);}
+     if(pressed&ORBIS_PAD_BUTTON_LEFT){if(settings_focus!=PRIV_SEC_PIN)settings_adjust_privacy(settings_focus,-1,&sec_digit,sec_pin);}
+     if(pressed&ORBIS_PAD_BUTTON_CROSS)settings_adjust_privacy(settings_focus,1,&sec_digit,sec_pin);
+     if((pressed&ORBIS_PAD_BUTTON_TRIANGLE)&&settings_focus==PRIV_SEC_PIN&&online&&state.sec_pin_set){
+      logline("settings: clear web pin");action("/api/security/pin-clear");
+      set_notice("Web UI PIN cleared.");
+     }
+    }
+   }
   }else{
    if(pressed&ORBIS_PAD_BUTTON_CIRCLE)break;
    if((pressed&ORBIS_PAD_BUTTON_R2)&&upd_state==BTA_UPD_OUTDATED&&upd_has_pkg){start_pkg_download(0);}
@@ -1229,18 +1541,22 @@ int main(void){
    if(pressed&ORBIS_PAD_BUTTON_TRIANGLE){if(!online){logline("action: scan ignored (service offline)");}else if(l!=BT_LINK_IDLE){logline("action: disconnect");action("/api/stop");}else{logline("action: scan");action("/api/scan");}}
    if(pressed&ORBIS_PAD_BUTTON_SQUARE){if(!online){logline("action: tv ignored (service offline)");}else{logline("action: tv");action(state.tv?"/api/tv-off":"/api/tv-on");}}
    if(pressed&ORBIS_PAD_BUTTON_TOUCH_PAD){if(!online){logline("action: preset ignored (service offline)");}else{logline("action: preset cycle");preset_cycle();}}
-   if(pressed&ORBIS_PAD_BUTTON_OPTIONS){if(!online){logline("action: test ignored (service offline)");}else{logline("action: test sound");action("/api/test");if(!notice[0])testing_until=g_now+2200000;}}
-   if(pressed&(ORBIS_PAD_BUTTON_L1|ORBIS_PAD_BUTTON_LEFT))volume_change(-5);
-   if(pressed&(ORBIS_PAD_BUTTON_R1|ORBIS_PAD_BUTTON_RIGHT))volume_change(5);
+   if(pressed&ORBIS_PAD_BUTTON_OPTIONS){settings_open=1;settings_tab=SET_TAB_GENERAL;settings_focus=SET_THEME;if(online)refresh_joint_status();else joint_known=0;logline("settings: opened");}
+   if(pressed&(ORBIS_PAD_BUTTON_L1|ORBIS_PAD_BUTTON_LEFT))volume_change(-cfg_vol_step);
+   if(pressed&(ORBIS_PAD_BUTTON_R1|ORBIS_PAD_BUTTON_RIGHT))volume_change(cfg_vol_step);
   }
   if(focus<0||focus>=state.count)focus=0;
   if(focus<top)top=focus;if(focus>=top+5)top=focus-4;if(top<0)top=0;
   {int target=(ext_ok&&ui_link()==BT_LINK_STREAMING)?state.meter:0;if(target<0)target=0;if(target>100)target=100;
-   if(target>meter_s)meter_s+=(target-meter_s+2)/4;else meter_s-=(meter_s-target+7)/8;}
+   if(target>meter_s)meter_s+=(target-meter_s+2)/4;else meter_s-=(meter_s-target+7)/8;
+   int tl=(ext_ok&&ui_link()==BT_LINK_STREAMING)?state.meter_l:0;if(tl<0)tl=0;if(tl>100)tl=100;
+   if(tl>meter_l_s)meter_l_s+=(tl-meter_l_s+2)/3;else meter_l_s-=(meter_l_s-tl+5)/6;
+   int tr=(ext_ok&&ui_link()==BT_LINK_STREAMING)?state.meter_r:0;if(tr<0)tr=0;if(tr>100)tr=100;
+   if(tr>meter_r_s)meter_r_s+=(tr-meter_r_s+2)/3;else meter_r_s-=(meter_r_s-tr+5)/6;}
   g_now=sceKernelGetProcessTime();
   if(announcement_visible&&!announcement_close_at)announcement_close_at=g_now+BTA_ANNOUNCEMENT_LOCK_US;
   if(notice[0]&&g_now>=notice_until)notice[0]=0;
-  draw(pinmode,pin,digit);
+  draw(pinmode,sec_pin_modal?sec_pin:pin,sec_pin_modal?sec_digit:digit);
   memcpy(buffers[buffer],back,sizeof(back));
   if(!first_draw)first_draw=now;
   if(!auto_snapped&&now-first_draw>2000000){snapshot();auto_snapped=1;}
