@@ -17,7 +17,7 @@ python (Join-Path $root 'src/assets/generate.py') --notification-icon-header (Jo
 if ($LASTEXITCODE) { throw 'Notification icon generation failed' }
 $flags = @('--target=x86_64-pc-freebsd12-elf','-O2','-fPIE','-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-red-zone','-fno-asynchronous-unwind-tables','-Wall','-Wextra','-Werror','-I', $build)
 $objects = @()
-foreach ($name in @('launcher','worker','diag','update')) {
+foreach ($name in @('launcher','worker','diag','update','sbc_mic','tls_mini','mic')) {
     $obj = Join-Path $build "$name.o"
     & $clang @flags -c (Join-Path $root "src/payload/$name.c") -o $obj
     if ($LASTEXITCODE) { throw "Compile failed: $name" }
@@ -36,6 +36,10 @@ $objects += $obj
 $obj = Join-Path $build 'bt_devices.o'
 & $clang @flags -mgeneral-regs-only -c (Join-Path $root 'src/payload/kernel/bt_devices.c') -o $obj
 if ($LASTEXITCODE) { throw 'Compile failed: bt_devices' }
+$objects += $obj
+$obj = Join-Path $build 'bt_mic.o'
+& $clang @flags -mgeneral-regs-only -c (Join-Path $root 'src/payload/kernel/bt_mic.c') -o $obj
+if ($LASTEXITCODE) { throw 'Compile failed: bt_mic' }
 $objects += $obj
 $script = Join-Path $root 'src/payload/payload.ld'
 & $linker -T $script @objects -o (Join-Path $build 'BTA-Audio.debug.elf')

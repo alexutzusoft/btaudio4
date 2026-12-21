@@ -776,6 +776,62 @@ static u64 resolve_ctx_ptr(u64 bt_start, u64 bt_len, const struct kr_range *ro, 
     return ctx_ptr;
 }
 
+static void resolve_mic_hooks(u64 bt_start, u64 bt_len, struct bt_koff *out) {
+    /* Locate mic_ring_writer via unique `cmp $0x10000000, %esi` followed by
+     * Sony DS4 VID/PID checks (0x054c / 0x05c4), the jack-state branch site,
+     * and the `push_evt(0x12, 0, state, bdaddr)` call. Non-fatal if missing. */
+    static const s16 pat_flag[] = {0x81, 0xfe, 0x00, 0x00, 0x00, 0x10};
+    static const s16 pat_vid[]  = {0x4c, 0x05, 0x00, 0x00};
+    static const s16 pat_pid[]  = {0xc4, 0x05, 0x00, 0x00};
+    static const s16 pat_jack[] = {0x83, 0xe2, 0x07, 0x83, 0xca, 0x08};
+    static const s16 pat_evt[]  = {0xbf, 0x12, 0x00, 0x00, 0x00, 0x31, 0xf6, 0xe8};
+
+    u64 bt_end = bt_start + bt_len;
+    u64 hit = scan_unique(bt_start, bt_len, pat_flag, sizeof(pat_flag) / sizeof(pat_flag[0]));
+    if (!hit || hit + 0x40 > bt_end) return;
+    if (!scan_first(hit, 0x40, pat_vid, sizeof(pat_vid) / sizeof(pat_vid[0]))) return;
+    if (!scan_first(hit, 0x40, pat_pid, sizeof(pat_pid) / sizeof(pat_pid[0]))) return;
+
+    u64 writer_fn = walk_prologue(hit, bt_start, 0x60);
+    if (!writer_fn) return;
+
+    u64 jlen = (hit + 0x100 <= bt_end) ? 0x100 : (bt_end - hit);
+    u64 jhit = scan_first(hit, jlen, pat_jack, sizeof(pat_jack) / sizeof(pat_jack[0]));
+    if (!jhit || jhit + 20 > bt_end) return;
+    if (*(const u8 *)(jhit + 6) != 0x38 || *(const u8 *)(jhit + 7) != 0x93) return;
+    u32 jack_off = rd32(jhit + 8);
+    if (jack_off < 0x400 || jack_off > 0x1000) return;
+
+    u64 site = jhit + 12;
+    const u8 *b = (const u8 *)site;
+    s32 rel = 0;
+    if (b[0] == 0x0f && b[1] == 0x84) {
+        rel = rds32(site + 2);
+    } else if (b[0] == 0xe9 && b[5] == 0x90) {
+        rel = rds32(site + 1) - 1;
+    } else {
+        return;
+    }
+    u64 tail = rd64(site) & 0xffff000000000000ULL;
+    u64 orig = tail | ((u64)(u32)rel << 16) | 0x840fULL;
+    u64 hold = tail | (0x90ULL << 40) | ((u64)(u32)(rel + 1) << 8) | 0xe9ULL;
+
+    u64 elen = (site + 0x40 <= bt_end) ? 0x40 : (bt_end - site);
+    u64 ehit = scan_first(site, elen, pat_evt, sizeof(pat_evt) / sizeof(pat_evt[0]));
+    if (!ehit || ehit + 12 > bt_end) return;
+    u64 call_at = ehit + 7;
+    u64 push_evt = (call_at + 5) + (u64)(s64)rds32(call_at + 1);
+    if ((push_evt >> 48) != 0xffff || rd32(push_evt) != 0xe5894855U) return;
+
+    out->mic_writer_fn = writer_fn;
+    out->push_evt_fn = push_evt;
+    out->jack_branch_site = site;
+    out->jack_branch_orig = orig;
+    out->jack_branch_hold = hold;
+    out->conn_jack_off = jack_off;
+    out->resolved_mask |= KR_RES_MIC_HOOK;
+}
+
 int kr_resolve_bt(u64 base, struct bt_koff *out) {
     for (u64 i = 0; i < sizeof(*out); i++) ((volatile u8 *)out)[i] = 0;
 
@@ -845,6 +901,8 @@ int kr_resolve_bt(u64 base, struct bt_koff *out) {
     out->stream_pool_off = 0x23080;
     out->stream_pool_end = 0x34280;
     out->stream_pool_stride = 0x4480;
+    out->conn_jack_off = 0x641;
+    out->conn_mode_off = 0x1c;
 
     out->lock_fn = resolve_lock_wrapper(bt_start, bt_len, ro, n_ro, "bt_sdio_lock", out, 4);
     if (!out->lock_fn) { out->fail_stage = 4; return -1; }
@@ -858,6 +916,7 @@ int kr_resolve_bt(u64 base, struct bt_koff *out) {
     if (!out->ctx_ptr) { out->fail_stage = 8; return -1; }
     resolve_role_fmt(bt_start, bt_len, out);
     resolve_audio_off(bt_start, bt_len, out);
+    resolve_mic_hooks(bt_start, bt_len, out);
 
     out->fail_sub = 0;
     out->fail_aux = 0;

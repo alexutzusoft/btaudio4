@@ -4,6 +4,7 @@
 #include "../common/audio_dsp.h"
 #include "kernel/kresolve.h"
 #include "diag.h"
+#include "mic.h"
 #include "update.h"
 #include "../common/version.h"
 int bta_apply_patch(void);
@@ -130,6 +131,7 @@ struct app{
  struct bta_eq_cfg st_saved_eq;
  char st_label[48];
  char st_error[64];
+ struct bta_mic mic;
 };
 static void lock_state(struct app*a){if(a->mlock)a->mlock(&a->mutex);}
 static void unlock_state(struct app*a){if(a->munlock)a->munlock(&a->mutex);}
@@ -564,6 +566,18 @@ static void load_preset(struct app*a){
  if(fd<0){a->load_preset_rc=(int)fd;return;}long n=sc3(3,fd,(long)&value,sizeof(value));closefd(fd);
  if(n==sizeof(value)&&value<BTA_PRESET_COUNT){a->preset=(int)value;a->load_preset_rc=0;}
  else a->load_preset_rc=-22;
+}
+static int save_mic_gain(struct app*a,int gain){
+ if(gain<0||gain>200)return -1;unsigned value=(unsigned)gain;
+ if(put("/data/bta_audio/mic_gain.tmp",&value,sizeof(value)))return -1;
+ if(sc3(128,(long)"/data/bta_audio/mic_gain.tmp",(long)"/data/bta_audio/mic_gain.bin",0)<0)return -1;
+ bta_mic_set_gain(&a->mic,gain);
+ return 0;
+}
+static void load_mic_gain(struct app*a){
+ unsigned value=100;long fd=sc3(5,(long)"/data/bta_audio/mic_gain.bin",0,0);
+ if(fd>=0){long n=sc3(3,fd,(long)&value,sizeof(value));closefd(fd);if(n!=sizeof(value)||value>200)value=100;}
+ bta_mic_set_gain(&a->mic,(int)value);
 }
 static void joint_path(u64 address,char out[40]);
 #define BTA_PROFILES_MAGIC 0x3146525041544245ULL
@@ -1699,6 +1713,22 @@ static unsigned status(struct app*a,char*out,unsigned cap){
  field(&w,"bass_boost",(int)a->eq.bass_boost);
  field(&w,"night_mode",(int)a->eq.night_mode);
  field(&w,"mono",(int)a->eq.mono);
+ {struct bta_mic_status ms;bta_mic_get_status(&a->mic,&ms);
+  field(&w,"mic_supported",ms.supported);
+  field(&w,"mic_enabled",ms.enabled);
+  field(&w,"mic_active",ms.active);
+  field(&w,"mic_capturing",ms.capturing);
+  field(&w,"mic_muted",ms.muted);
+  field(&w,"mic_gain",ms.gain);
+  field(&w,"mic_meter",ms.meter);
+  field(&w,"mic_source",ms.source);
+  field(&w,"mic_packets",(long)ms.packets);
+  field(&w,"mic_rx_packets",(long)ms.rx_packets);
+  field(&w,"mic_rc",ms.rc);
+  field(&w,"mic_udp_port",BTA_MIC_UDP_PORT);
+  field(&w,"mic_ws_port",BTA_MIC_WS_PORT);
+  field(&w,"mic_https_port",BTA_MIC_HTTPS_PORT);
+ }
  char mac[13];mac_text(a->target.address,mac);append(&w,",\"selected\":");quoted(&w,mac);append(&w,",\"name\":");quoted(&w,a->target.name);
  append(&w,",\"devices\":[");int first=1;
  for(unsigned i=0;i<a->devices.count;i++){struct bt_device*d=&a->devices.items[i];if(!bt_is_audio(d)&&d->address!=a->target.address)continue;
@@ -1850,7 +1880,7 @@ static unsigned native_status(struct app*a,char*out){struct bt_native*n=(void*)o
  return sizeof(*n);}
 static void response(struct client*c,const char*code,const char*type,const char*body,unsigned n){
  struct writer w={c->output,0,sizeof(c->output)};append(&w,"HTTP/1.1 ");append(&w,code);append(&w,"\r\nContent-Type: ");append(&w,type);append(&w,"\r\nContent-Length: ");number(&w,n);
- append(&w,"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n\r\n");
+ append(&w,"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' ws: wss:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n\r\n");
  if(w.used+n>sizeof(c->output)){c->total=0;return;}memcpy(c->output+w.used,body,n);c->total=w.used+n;
 }
 static char*header(char*request,const char*name){
@@ -2185,6 +2215,7 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   int m=p[0]-'0';
   if(m==BTA_SEC_PIN&&!a->sec_pin[0]){response(c,"400 Bad Request","text/plain","Set a 4-8 digit PIN first.",26);return;}
   a->sec_mode=m;a->sec_fail_count=0;a->sec_lock_until=0;
+  bta_mic_set_security(&a->mic,a->sec_mode,a->sec_pin);
   if(save_security(a)){response(c,"500 Internal Server Error","text/plain","Cannot save security setting.",29);return;}
  }
  else if(starts(c->input,"POST /api/security/pin/")){
@@ -2192,12 +2223,14 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   while(p[n]>='0'&&p[n]<='9'&&n<8){np[n]=p[n];n++;}np[n]=0;
   if(!valid_pin_str(np,n)||!starts(p+n," HTTP/1.")){response(c,"400 Bad Request","text/plain","PIN must be 4-8 digits.",23);return;}
   memcpy(a->sec_pin,np,sizeof(a->sec_pin));a->sec_fail_count=0;a->sec_lock_until=0;
+  bta_mic_set_security(&a->mic,a->sec_mode,a->sec_pin);
   if(save_security(a)){response(c,"500 Internal Server Error","text/plain","Cannot save PIN.",16);return;}
  }
  else if(starts(c->input,"POST /api/security/pin-clear HTTP/1.")){
   memset(a->sec_pin,0,sizeof(a->sec_pin));
   if(a->sec_mode==BTA_SEC_PIN)a->sec_mode=BTA_SEC_OFF;
   a->sec_fail_count=0;a->sec_lock_until=0;
+  bta_mic_set_security(&a->mic,a->sec_mode,a->sec_pin);
   if(save_security(a)){response(c,"500 Internal Server Error","text/plain","Cannot save security setting.",29);return;}
  }
  else if(starts(c->input,"POST /api/silence/")){
@@ -2278,6 +2311,27 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
  }
  else if(starts(c->input,"POST /api/tv-on HTTP/1.")){if(put(TV_ON,"on\n",3)){wlog_http_rej(a,"tv_save",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}a->tv=1;mute(a,0);if(wlog_begin(a,a->clock(),"cmd_tv")){wlog_raw(a,"tv=1");wlog_end(a,0);}}
  else if(starts(c->input,"POST /api/tv-off HTTP/1.")){if(exists(TV_ON)&&sc3(10,(long)TV_ON,0,0)<0){wlog_http_rej(a,"tv_del",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}a->tv=0;if(a->streaming)mute(a,1);if(wlog_begin(a,a->clock(),"cmd_tv")){wlog_raw(a,"tv=0");wlog_end(a,0);}}
+ else if(starts(c->input,"POST /api/mic/enable HTTP/1.")){
+  if(!a->mic.supported){response(c,"409 Conflict","text/plain","Virtual mic not supported on this firmware.",43);return;}
+  bta_mic_set_enabled(&a->mic,1);
+ }
+ else if(starts(c->input,"POST /api/mic/disable HTTP/1.")){
+  bta_mic_set_enabled(&a->mic,0);
+ }
+ else if(starts(c->input,"POST /api/mic/mute/")){
+  const char*p=c->input+19;if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Value must be 0 or 1.",21);return;}
+  bta_mic_set_muted(&a->mic,p[0]=='1');
+ }
+ else if(starts(c->input,"POST /api/mic/gain/")){
+  const char*p=c->input+19;unsigned value=0,n=0;
+  while(p[n]>='0'&&p[n]<='9'&&n<3){value=value*10+(unsigned)(p[n]-'0');n++;}
+  if(!n||value>200||!starts(p+n," HTTP/1.")){response(c,"400 Bad Request","text/plain","Gain must be 0-200.",19);return;}
+  if(save_mic_gain(a,(int)value)){response(c,"500 Internal Server Error","text/plain","Cannot save mic gain.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/mic/test HTTP/1.")){
+  if(!a->mic.supported){response(c,"409 Conflict","text/plain","Virtual mic not supported on this firmware.",43);return;}
+  bta_mic_trigger_test(&a->mic,5000000ULL);
+ }
  else if(starts(c->input,"POST /api/quit HTTP/1.")){if(wlog_begin(a,a->clock(),"cmd_quit")){wlog_raw(a,"ok");wlog_end(a,1);}a->wanted=0;stop_audio(a);a->quit=1;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;message(a,"Bluetooth Audio stopped. TV sound restored.");}
  else{wlog_http_rej(a,"404",c->input);response(c,"404 Not Found","text/plain","Not found",9);return;}
  sync_audio_controls(a);
@@ -2454,6 +2508,9 @@ void*bta_worker(void*arg){
   struct{u64 size;char text[28];unsigned version;}sw={.size=40};int(*getver)(void*)=0;unsigned swv=0;
   if(!resolve("sceKernelGetSystemSwVersion",&getver)&&getver&&!getver(&sw)){sw.text[27]=0;swv=sw.version;}
   diag_init(&a.diag,a.sleep,a.clock,a.map,a.unmap,swv?sw.text:"unknown");
+  bta_mic_init(&a.mic,a.sleep,a.clock,a.map,a.unmap);
+  load_mic_gain(&a);
+  bta_mic_set_security(&a.mic,a.sec_mode,a.sec_pin);
   if(wlog_begin(&a,t0,"worker_start")){
    struct bta_launch_trace lt;memset(&lt,0,sizeof(lt));
    long lfd=sc3(5,(long)"/data/bta_audio/launcher.bin",0,0);
@@ -2558,6 +2615,7 @@ void*bta_worker(void*arg){
   }else audio_at=0;
   network_ready=wait_worker(&a,deadline);
  }
+ bta_mic_stop(&a.mic);
  stop_sender(&a);
  end_scan(&a);stop_audio(&a);drop_link(&a);a.wanted=0;message(&a,"Bluetooth Audio is offline. TV sound restored.");char json[12000];unsigned n=status(&a,json,sizeof(json));put("/data/bta_audio/status.json",json,n);
  if(wlog_begin(&a,a.clock(),"worker_stop")){

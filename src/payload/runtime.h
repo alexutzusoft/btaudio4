@@ -9,6 +9,10 @@ __attribute__((noinline)) static long sc5(long n,long a,long b,long c,long d,lon
  register long r10 __asm__("r10")=d;register long r8 __asm__("r8")=e;long o;
  __asm__ volatile("syscall; jnc 1f; neg %%rax; 1:":"=a"(o),"+d"(c),"+D"(a),"+S"(b),"+r"(r10),"+r"(r8):"a"(n):"rcx","r9","r11","cc","memory");return o;
 }
+__attribute__((noinline,unused)) static long sc6(long n,long a,long b,long c,long d,long e,long f){
+ register long r10 __asm__("r10")=d;register long r8 __asm__("r8")=e;register long r9 __asm__("r9")=f;long o;
+ __asm__ volatile("syscall; jnc 1f; neg %%rax; 1:":"=a"(o),"+d"(c),"+D"(a),"+S"(b),"+r"(r10),"+r"(r8),"+r"(r9):"a"(n):"rcx","r11","cc","memory");return o;
+}
 void *memset(void*,int,u64);
 void *memcpy(void*,const void*,u64);
 static inline u64 length(const char*s){u64 n=0;while(s[n])n++;return n;}
@@ -36,6 +40,9 @@ void notify(const char*message);
 void notify_with_icon(const char*message,const char*icon_uri);
 void* bta_worker(void*);
 #define BTA_PORT 8097
+#define BTA_MIC_UDP_PORT   8098
+#define BTA_MIC_WS_PORT    8099
+#define BTA_MIC_HTTPS_PORT 8443
 #define BTA_STOP "/data/bta_audio/stop"
 #define TV_ON "/data/bt_bta_tv_on"
 /* Diagnostic: if present, skip the 3-slot HCI widening on connect so we can
