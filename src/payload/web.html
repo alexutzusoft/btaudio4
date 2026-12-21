@@ -51,8 +51,6 @@ body.announcement-open{overflow:hidden}
 </section>
 <section class="card"><div class="row"><strong>Phone &amp; PC browser mic</strong><button class="primary" onclick="openHttpsMic()">Open HTTPS Mic (Phone / PC)</button></div>
 <p id="mic-browser-msg" style="margin:8px 0 0">Runs directly from the PS4 on HTTPS port 8443 — no scripts needed. Accept the self-signed certificate warning once, then tap Start Mic.</p>
-<div style="margin-top:10px"><button id="mic-browser-btn" onclick="toggleBrowserMic()">Use direct ws:// here</button></div>
-<small style="display:block;margin-top:8px">Optional CLI streamer: <code>python3 tools/mic_stream.py --host PS4_IP</code></small>
 </section>
 </div>
 <div id="tab-settings" class="tab-pane" hidden>
@@ -236,56 +234,9 @@ function refresh(){if(exited||busy||pinLocked)return;request('GET','/api/status'
  $('mic-mute').textContent=s.mic_muted?'Unmute':'Mute';
  $('mic-mute').className=s.mic_muted?'warn':'';
  if(document.activeElement!==$('mic-gain')){$('mic-gain').value=typeof s.mic_gain==='number'?s.mic_gain:100;$('mic-gain-val').textContent=$('mic-gain').value+'%';}
- $('mic-hint').textContent=!msup?'Virtual mic hooks were not found on this firmware.':(men?('Packets sent: '+(s.mic_packets||0)+' · RX: '+(s.mic_rx_packets||0)+' · UDP 8098 / WS 8099'):'Routes a phone or PC mic over Wi-Fi as a DualShock 4 headset mic while keeping 48 kHz stereo Bluetooth output.');
+ $('mic-hint').textContent=!msup?'Virtual mic hooks were not found on this firmware.':(men?('Packets sent: '+(s.mic_packets||0)+' · RX: '+(s.mic_rx_packets||0)+' · HTTPS 8443 / UDP 8098 / WS 8099'):'Routes a phone or PC mic over Wi-Fi as a DualShock 4 headset mic while keeping 48 kHz stereo Bluetooth output.');
 });}
-var bMic=null;
-function stopBrowserMic(){
- if(!bMic)return;
- try{if(bMic.proc)bMic.proc.disconnect();}catch(e){}
- try{if(bMic.src)bMic.src.disconnect();}catch(e){}
- try{if(bMic.stream)bMic.stream.getTracks().forEach(function(t){t.stop();});}catch(e){}
- try{if(bMic.ctx)bMic.ctx.close();}catch(e){}
- try{if(bMic.ws)bMic.ws.close();}catch(e){}
- bMic=null;$('mic-browser-btn').textContent='Start browser mic';$('mic-browser-btn').className='';
-}
 function openHttpsMic(){var port=(latest&&latest.mic_https_port)?latest.mic_https_port:8443;location.href='https://'+location.hostname+':'+port+'/'+(webPin?'?pin='+encodeURIComponent(webPin):'');}
-function toggleBrowserMic(){
- if(bMic){stopBrowserMic();$('mic-browser-msg').textContent='Browser mic stopped.';return;}
- if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-  $('mic-browser-msg').textContent='Browser blocked mic on HTTP. Run tools/mic_stream.py --phone (HTTPS) or add this URL to chrome://flags/#unsafely-treat-insecure-origin-as-secure.';
-  return;
- }
- var port=(latest&&latest.mic_ws_port)?latest.mic_ws_port:8099;
- var url='ws://'+location.hostname+':'+port+'/'+(webPin?'?pin='+encodeURIComponent(webPin):'');
- if(!latest||!latest.mic_enabled)action('mic/enable');
- $('mic-browser-msg').textContent='Requesting microphone…';
- navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).then(function(stream){
-  var ws=new WebSocket(url);ws.binaryType='arraybuffer';
-  var AC=window.AudioContext||window.webkitAudioContext;
-  var ctx=new AC(),src=ctx.createMediaStreamSource(stream);
-  var proc=ctx.createScriptProcessor(1024,1,1),ratio=ctx.sampleRate/16000,acc=[],pos=0;
-  ws.onopen=function(){$('mic-browser-msg').textContent='Streaming live to PS4 ('+ctx.sampleRate+' Hz -> 16 kHz)…';};
-  ws.onerror=function(){$('mic-browser-msg').textContent='WebSocket connection failed (check LAN PIN or firewall).';stopBrowserMic();};
-  ws.onclose=function(){if(bMic)stopBrowserMic();};
-  proc.onaudioprocess=function(ev){
-   if(ws.readyState!==1)return;
-   var inp=ev.inputBuffer.getChannelData(0);
-   while(pos<inp.length){
-    var i0=Math.floor(pos),f=pos-i0,s0=inp[i0]||0,s1=inp[Math.min(i0+1,inp.length-1)]||0;
-    var v=Math.max(-1,Math.min(1,s0+(s1-s0)*f));
-    acc.push(v<0?v*32768:v*32767);pos+=ratio;
-   }
-   pos-=inp.length;
-   while(acc.length>=256){
-    var out=new Int16Array(256);for(var i=0;i<256;i++)out[i]=acc[i];
-    acc.splice(0,256);ws.send(out.buffer);
-   }
-  };
-  src.connect(proc);proc.connect(ctx.destination);
-  bMic={ws:ws,ctx:ctx,src:src,proc:proc,stream:stream};
-  $('mic-browser-btn').textContent='Stop browser mic';$('mic-browser-btn').className='danger';
- }).catch(function(e){$('mic-browser-msg').textContent='Mic denied or unavailable: '+(e&&e.message?e.message:e);});
-}
 function toggleMic(){if(latest)action(latest.mic_enabled?'mic/disable':'mic/enable');}
 function toggleMicMute(){if(latest)action('mic/mute/'+(latest.mic_muted?0:1));}
 function action(name){if(busy||exited)return;busy=true;request('POST','/api/'+name,function(err,s){busy=false;if(err){$('notice').textContent=err;return;}if(name==='quit'){exited=true;$('state').textContent='Offline';$('notice').textContent='Bluetooth Audio stopped. TV sound has been restored. Launch the payload to use it again.';return;}refresh();});}
