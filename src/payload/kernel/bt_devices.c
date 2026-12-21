@@ -431,3 +431,11 @@ int bt_full_diag(u64 address, struct bt_full_diag *diag) {
 const struct bt_koff *bt_koff_info(void) {
     return &g_koff;
 }
+
+const struct bt_koff *bt_koff_ensure(void) {
+    if (!g_koff.valid) {
+        long r = sc3(11, (long)resolve_cb, (long)&g_koff, 0);
+        if (r || !g_koff.valid) return 0;
+    }
+    return &g_koff;
+}

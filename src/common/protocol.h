@@ -143,4 +143,15 @@ int bt_stream_tune(unsigned long address, int target_bp, struct bt_stream_diag *
 int bt_stream_peek(unsigned long address, struct bt_stream_diag *diag);
 int bt_full_diag(unsigned long address, struct bt_full_diag *diag);
 const struct bt_koff *bt_koff_info(void);
+const struct bt_koff *bt_koff_ensure(void);
+struct bt_mic_kstate {
+ unsigned long conn, bdaddr;
+ unsigned short ds4_hdl;
+ unsigned char orig_641, c_643, active, pad[3];
+ int rx_1608, last_rc;
+};
+int bt_mic_supported(void);
+int bt_mic_enable(struct bt_mic_kstate *st);
+int bt_mic_feed(struct bt_mic_kstate *st, const unsigned char *pkt, unsigned len, int allow_exit_sniff);
+int bt_mic_disable(struct bt_mic_kstate *st);
 #endif

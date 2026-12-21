@@ -18,6 +18,7 @@ body.announcement-open{overflow:hidden}
 <button type="button" id="tab-btn-audio" class="primary" role="tab" aria-selected="true" onclick="showTab('audio')">Audio</button>
 <button type="button" id="tab-btn-devices" role="tab" aria-selected="false" onclick="showTab('devices')">Devices</button>
 <button type="button" id="tab-btn-eq" role="tab" aria-selected="false" onclick="showTab('eq')">EQ &amp; Sound</button>
+<button type="button" id="tab-btn-mic" role="tab" aria-selected="false" onclick="showTab('mic')">Mic</button>
 <button type="button" id="tab-btn-settings" role="tab" aria-selected="false" onclick="showTab('settings')">Privacy &amp; Power</button>
 </nav>
 <div id="tab-audio" class="tab-pane">
@@ -39,6 +40,17 @@ body.announcement-open{overflow:hidden}
 <div class="slider-row"><div class="row"><label for="eq-balance">L/R Balance</label><output id="eq-balance-val">Center</output></div><input id="eq-balance" type="range" min="-100" max="100" step="5" value="0" oninput="onBalSlide(this.value)" onchange="action('eq/balance/'+this.value)"></div>
 <div style="margin-top:14px"><button id="btn-bboost" onclick="toggleEqFlag('bass-boost','bass_boost')" aria-pressed="false">Bass boost: Off</button><button id="btn-night" onclick="toggleEqFlag('night','night_mode')" aria-pressed="false">Night mode: Off</button><button id="btn-mono" onclick="toggleEqFlag('mono','mono')" aria-pressed="false">Mono: Off</button></div>
 <small style="display:block;margin-top:8px">All EQ settings are peak-limited and saved per device profile. Night mode gently boosts quiet dialogue and softens loud peaks.</small>
+</section>
+</div>
+<div id="tab-mic" class="tab-pane" hidden>
+<section class="card"><div class="row"><strong>Virtual microphone</strong><span><span class="pill" id="mic-state">Off</span> <span class="pill live" id="mic-cap" style="display:none">PS4 capturing</span></span></div>
+<div class="meter"><i id="mic-level"></i></div>
+<small id="mic-hint">Routes a phone or PC mic over Wi-Fi as a DualShock 4 headset mic while keeping 48 kHz stereo Bluetooth output.</small>
+<div style="margin-top:14px"><button class="primary" id="mic-toggle" onclick="toggleMic()">Enable Mic</button><button id="mic-mute" onclick="toggleMicMute()">Mute</button><button onclick="action('mic/test')">Test tone (5s)</button></div>
+<div class="slider-row"><div class="row"><label for="mic-gain">Mic gain</label><output id="mic-gain-val">100%</output></div><input id="mic-gain" type="range" min="0" max="200" step="5" value="100" oninput="$('mic-gain-val').textContent=this.value+'%'" onchange="action('mic/gain/'+this.value)"></div>
+</section>
+<section class="card"><div class="row"><strong>Phone &amp; PC browser mic</strong><button class="primary" onclick="openHttpsMic()">Open HTTPS Mic (Phone / PC)</button></div>
+<p id="mic-browser-msg" style="margin:8px 0 0">Runs directly from the PS4 on HTTPS port 8443 — no scripts needed. Accept the self-signed certificate warning once, then tap Start Mic.</p>
 </section>
 </div>
 <div id="tab-settings" class="tab-pane" hidden>
@@ -81,7 +93,7 @@ function setPreset(n){action('preset/'+n);}
 var LINK=['Not connected','Connecting','Playing','Connection lost','Can’t connect','Searching'],LCLS=['','warn','live','bad','bad','warn'];
 function $(id){return document.getElementById(id);}
 function showTab(id){
- var ids=['audio','devices','eq','settings'];
+ var ids=['audio','devices','eq','mic','settings'];
  for(var i=0;i<ids.length;i++){
   var on=ids[i]===id;
   $('tab-'+ids[i]).hidden=!on;
@@ -210,7 +222,23 @@ function refresh(){if(exited||busy||pinLocked)return;request('GET','/api/status'
  var sig=l===2?(s.quiet_ms>3000?'Connected, but the PS4 is not sending sound yet':(lv>0?'Game audio is reaching your device':'Connected · waiting for game sound')):(l===0?'Ready when you are':'');
  if(l===2&&s.bitpool>0){sig+=' · SBC bp '+s.bitpool+' · drops '+((s.kdrops||0)+(s.ring_drops||0));if(typeof s.asrc_ppm==='number')sig+=' · drift '+(s.asrc_ppm>=0?'+':'')+s.asrc_ppm+' ppm';}
  $('signal').textContent=sig;
+ var msup=!!s.mic_supported,men=!!s.mic_enabled,mact=!!s.mic_active,msrc=s.mic_source||0;
+ var mlbl=!msup?'Unsupported':(!men?'Off':(msrc===3?'Test tone':(msrc===2?'Live · Browser':(msrc===1?'Live · UDP':(mact?'Ready':'Waiting for DS4')))));
+ $('mic-state').textContent=mlbl;
+ $('mic-state').className='pill '+(!msup?'bad':(men&&(msrc>0||mact)?'live':(men?'warn':'')));
+ $('mic-cap').style.display=s.mic_capturing?'inline-block':'none';
+ $('mic-level').style.width=(s.mic_meter||0)+'%';
+ $('mic-toggle').disabled=!msup;
+ $('mic-toggle').textContent=men?'Disable Mic':'Enable Mic';
+ $('mic-toggle').className=men?'danger':'primary';
+ $('mic-mute').textContent=s.mic_muted?'Unmute':'Mute';
+ $('mic-mute').className=s.mic_muted?'warn':'';
+ if(document.activeElement!==$('mic-gain')){$('mic-gain').value=typeof s.mic_gain==='number'?s.mic_gain:100;$('mic-gain-val').textContent=$('mic-gain').value+'%';}
+ $('mic-hint').textContent=!msup?'Virtual mic hooks were not found on this firmware.':(men?('Packets sent: '+(s.mic_packets||0)+' · RX: '+(s.mic_rx_packets||0)+' · HTTPS 8443 / UDP 8098 / WS 8099'):'Routes a phone or PC mic over Wi-Fi as a DualShock 4 headset mic while keeping 48 kHz stereo Bluetooth output.');
 });}
+function openHttpsMic(){var port=(latest&&latest.mic_https_port)?latest.mic_https_port:8443;location.href='https://'+location.hostname+':'+port+'/'+(webPin?'?pin='+encodeURIComponent(webPin):'');}
+function toggleMic(){if(latest)action(latest.mic_enabled?'mic/disable':'mic/enable');}
+function toggleMicMute(){if(latest)action('mic/mute/'+(latest.mic_muted?0:1));}
 function action(name){if(busy||exited)return;busy=true;request('POST','/api/'+name,function(err,s){busy=false;if(err){$('notice').textContent=err;return;}if(name==='quit'){exited=true;$('state').textContent='Offline';$('notice').textContent='Bluetooth Audio stopped. TV sound has been restored. Launch the payload to use it again.';return;}refresh();});}
 function connectSelected(){var v=$('devices').value;if(v)action('select/'+v);}
 function sendPin(){var p=$('pin').value;if(/^[0-9]{1,16}$/.test(p))action('pin/'+p);}

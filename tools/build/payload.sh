@@ -31,7 +31,7 @@ flags=(
 )
 
 objects=()
-for name in launcher worker diag update; do
+for name in launcher worker diag update sbc_mic tls_mini mic; do
     obj="$build/$name.o"
     "$BTA_CLANG" "${flags[@]}" -c "$BTA_ROOT/src/payload/$name.c" -o "$obj"
     objects+=("$obj")
@@ -41,7 +41,7 @@ obj="$build/bt_accept_patch.o"
 "$BTA_CLANG" "${flags[@]}" -mgeneral-regs-only -D_start=bta_apply_patch -c "$BTA_ROOT/src/payload/kernel/bt_accept_patch.c" -o "$obj"
 objects+=("$obj")
 
-for name in kresolve bt_devices; do
+for name in kresolve bt_devices bt_mic; do
     obj="$build/$name.o"
     "$BTA_CLANG" "${flags[@]}" -mgeneral-regs-only -c "$BTA_ROOT/src/payload/kernel/$name.c" -o "$obj"
     objects+=("$obj")

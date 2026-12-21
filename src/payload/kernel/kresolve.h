@@ -63,6 +63,13 @@ struct bt_koff {
     u32 dump_len;
     u32 dump_sub;
     u8 dump_bytes[256];
+    u64 mic_writer_fn;
+    u64 push_evt_fn;
+    u64 jack_branch_site;
+    u64 jack_branch_orig;
+    u64 jack_branch_hold;
+    u32 conn_jack_off;
+    u32 conn_mode_off;
 };
 
 #define KR_RES_CACHE_BOUNDS (1U << 0)
@@ -73,6 +80,7 @@ struct bt_koff {
 #define KR_RES_BITPOOL_OFF  (1U << 5)
 #define KR_RES_ENC_BP       (1U << 6)
 #define KR_RES_STREAM_POOL  (1U << 7)
+#define KR_RES_MIC_HOOK     (1U << 8)
 
 u64 kr_find_base(void);
 int kr_rx_bounds(u64 base, u64 *start, u64 *len);
